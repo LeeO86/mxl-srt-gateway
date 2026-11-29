@@ -120,7 +120,10 @@ std::int64_t AudioAligner::add(std::int64_t errorNs, std::int64_t lateNs)
     }
     rising = bigRise && !rising;
     falling = bigDrop && !falling;
-    // A hold that rises is inserted at once, the video waits as long (holdNs); the rest is slewed.
+    // The video waits as long as the hold at once (holdNs). Once aligned, the audio follows a rise of
+    // up to stepNs with the resampler like any other error (until 1.5.2 it was inserted as silence:
+    // a gap of a few ms each time a late burst raised the hold again); a held rise beyond stepNs is
+    // inserted at once.
     std::int64_t const attack = std::max<std::int64_t>(0, holdNs - before);
     std::int64_t const mean = sumNs / count - holdNs;
     sumNs = 0;
@@ -128,12 +131,14 @@ std::int64_t AudioAligner::add(std::int64_t errorNs, std::int64_t lateNs)
     count = 0;
     if (aligned && mean + attack >= -stepNs && mean + attack <= stepNs)
     {
-        speed = std::clamp(static_cast<double>(mean + attack) / static_cast<double>(horizonNs), -maxSpeed, maxSpeed);
-        if (attack > stepNs)
+        if (attack <= stepNs)
         {
-            resynced = true;
-            jumpNs = attack;
+            speed = std::clamp(static_cast<double>(mean) / static_cast<double>(horizonNs), -maxSpeed, maxSpeed);
+            return 0;
         }
+        speed = std::clamp(static_cast<double>(mean + attack) / static_cast<double>(horizonNs), -maxSpeed, maxSpeed);
+        resynced = true;
+        jumpNs = attack;
         return -attack * 48 / 1000000;
     }
     bool const wasAligned = aligned;

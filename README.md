@@ -197,7 +197,8 @@ error beyond `av_resync_ms` (default 40, 40–1000; a timestamp jump, a long
 stall, a source restart) is stepped again at once. Audio that arrives in bursts
 later than `sync_latency_ms` (FFmpeg's MPEG-TS muxer does that) is held back as
 late as it arrived (at most 1 s), and released slowly, and the video waits as long (up to
-80 ms): a little later, in lip sync, rather than with gaps. A rise or fall of
+80 ms): a little later, in lip sync, rather than with gaps. Once aligned, a small rise
+of that hold is followed by the resampler, not by inserting silence. A rise or fall of
 that hold by more than `av_resync_ms` is made only when two windows of 25
 grains in a row ask for it, and then at once: one late batch of audio (what a
 sender's muxer kept back while its source restarted) is not held, and a hold

@@ -39,8 +39,9 @@ private:
 // sample is than its due time (> 0: the audio is late) and how late the audio that arrived since
 // the last grain came for its own due time (INT64_MIN: none came); every `window` grains the mean
 // error is acted on (averaging keeps the jitter of the PTS mapping out).
-// - The audio is held (`holdNs`) as late as the window's latest arrival plus `marginNs`: a rise is
-//   inserted at once, and the writer delays the video by as much (lip sync over latency); when
+// - The audio is held (`holdNs`) as late as the window's latest arrival plus `marginNs`: the writer
+//   delays the video by as much at once (lip sync over latency); a rise is inserted as silence
+//   before the alignment, after it the resampler follows a rise of up to `stepNs`; when
 //   less would do, the hold shrinks by at most `releaseNs` per window. A source that sends its
 //   audio in bursts later than the sync latency plays a little later rather than with gaps. Audio
 //   that is missing from the source is no reason to hold: the audio after the gap comes on time.

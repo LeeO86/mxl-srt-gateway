@@ -606,6 +606,9 @@ struct IngestPipeline::Shared
     std::int64_t mapStepNs = 0;
     // The writer's VideoPhase (ns), for the audio's due time; -1 until it has one.
     std::int64_t videoPhaseNs = -1;
+    // How long before its grain's time the writer takes the audio (ns): MXL rounds the grain index
+    // to the nearest grain, so about half a grain.
+    std::int64_t writerLeadNs = 0;
     // Those steps: how many, and the last one (ns).
     std::uint64_t videoResyncs = 0;
     std::int64_t videoJumpNs = 0;
@@ -1527,9 +1530,11 @@ void IngestPipeline::runIo()
                                 {
                                     // Its first sample is due when the writer's grain reaches it: TAI of its
                                     // PTS + sync_latency_ms + the video's phase on the grid (VideoPhase) - a
-                                    // grain (+ audio_offset_ms).
+                                    // grain (+ audio_offset_ms), less how early the writer takes it (until
+                                    // 1.5.2 not counted: half a grain short, the queue ran short now and then).
                                     std::int64_t const phaseNs = shared_->videoPhaseNs >= 0 ? shared_->videoPhaseNs : grainNs / 2;
-                                    std::int64_t const dueNs = startNs + shared_->ptsOffsetNs + latencyNs + phaseNs - grainNs + audioOffsetNs;
+                                    std::int64_t const dueNs =
+                                        startNs + shared_->ptsOffsetNs + latencyNs + phaseNs - grainNs + audioOffsetNs - shared_->writerLeadNs;
                                     queue.lateNs = std::max(queue.lateNs, static_cast<std::int64_t>(taiNowNs()) - dueNs);
                                 }
                                 if (queue.ptsValid && !queue.samples.empty())
@@ -1674,6 +1679,7 @@ void IngestPipeline::runClock()
             std::int64_t const mapStep = mapShiftSamples(shared_->mapStepNs);
             shared_->mapStepNs = 0;
             shared_->videoPhaseNs = phase.valid ? phase.value(grainNs) : -1;
+            shared_->writerLeadNs = std::max<std::int64_t>(0, outputNs - static_cast<std::int64_t>(taiNowNs()));
             for (std::size_t q = 0; q < shared_->audio.size(); ++q)
             {
                 auto& live = shared_->audio[q];
