@@ -100,6 +100,9 @@ jobs:
       - name: Lip sync after a source restart
         run: tests/integration/avsync.sh ./build/mxl-srt-gateway
 
+      - name: Source audio later than the sync latency
+        run: tests/integration/late_audio.sh ./build/mxl-srt-gateway
+
       - name: Source that misses grains
         run: tests/integration/egress_gaps.sh ./build/mxl-srt-gateway
 

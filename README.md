@@ -116,7 +116,8 @@ state, SRT statistics, frames, frame sync, audio, decode and encode rates,
 `mxl_flow_reopens_total` (label `reason`: `recreated`, `stalled`),
 `av_resyncs_total` and `av_resync_jump_ms` (label `essence`: `video`, `audio`),
 `egress_repeated_frames_total`, `egress_slate_frames_total`,
-`egress_audio_silent_grains_total`, `srt_connect_failures_total` (failed connect
+`egress_audio_silent_grains_total`, `ingest_audio_underrun_samples_total`,
+`audio_hold_ms`, `srt_connect_failures_total` (failed connect
 attempts of a caller or rendezvous channel's main link); per process `process_resident_bytes`. It has no GPU gauges (1.4.2): the node's
 DCGM exporter has GPU memory and NVENC/NVDEC load. Whether a channel's video
 runs on NVDEC or NVENC is its status's `video_codec_hw` (`nvdec`, `nvenc`,
@@ -209,7 +210,13 @@ status has `av_resyncs` (`video`, `audio`). `audio_offset_ms` (−1000 to 1000,
 is out of lip sync; egress ignores it. In the channel status,
 `audio_fifo_ms` is the queued audio and `audio_drift_ppm` the first track's
 resampling correction, averaged over about a minute from 10 s after the
-alignment (+: the source audio runs fast against TAI). The other thresholds
+alignment (+: the source audio runs fast against TAI). `audio_hold_ms` is how
+long the first track's audio is held back for late audio (the video waits up to
+80 ms of it; beyond that the audio plays that much later than the video:
+raise `sync_latency_ms` by as much).
+`audio_underrun_samples` (and `ingest_audio_underrun_samples_total`) counts the
+samples written as silence because the queue ran short; after the first
+seconds it stays flat on a healthy source. The other thresholds
 are fixed (`SPECIFICATION.md` §5.4).
 
 `codec_delay_ms` (channel status and `mxl_srt_gateway_codec_delay_ms`) is the

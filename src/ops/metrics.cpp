@@ -81,6 +81,8 @@ std::string renderMetrics(ProcessMetrics const& metrics)
         counter(out, "egress_audio_silent_grains_total", id, channel.audioSilentGrains);
         gauge(out, "audio_drift_ppm", id, channel.audioDriftPpm);
         gauge(out, "audio_fifo_ms", id, channel.audioFifoMs);
+        counter(out, "ingest_audio_underrun_samples_total", id, channel.audioUnderrunSamples);
+        gauge(out, "audio_hold_ms", id, channel.audioHoldMs);
         counter(out, "decode_errors_total", id, channel.decodeErrors);
         gauge(out, "decode_fps", id, channel.decodeFps);
         gauge(out, "codec_delay_ms", id, channel.codecDelayMs);

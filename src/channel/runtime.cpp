@@ -460,7 +460,8 @@ std::string ChannelManager::channelJson(std::string const& id, bool wrapped) con
         << jsonEscape(status.targetFormat.empty() ? channel.target.label() : status.targetFormat) << "\",\"decoder\":\"" << jsonEscape(status.decoder)
         << "\",\"encoder\":\"" << jsonEscape(status.encoder) << "\",\"video_codec_hw\":\"" << videoCodecHw(status.decoder, status.encoder) << "\",\"frames\":" << status.frames << ",\"repeats\":" << status.repeats << ",\"drops\":" << status.drops
         << ",\"repeated_frames\":" << status.repeatedFrames << ",\"slate_frames\":" << status.slateFrames << ",\"audio_silent_grains\":" << status.audioSilentGrains
-        << ",\"audio_drift_ppm\":" << status.driftPpm << ",\"audio_fifo_ms\":" << status.fifoMs << ",\"av_resyncs\":{\"video\":" << status.avResyncsVideo
+        << ",\"audio_drift_ppm\":" << status.driftPpm << ",\"audio_fifo_ms\":" << status.fifoMs
+        << ",\"audio_hold_ms\":" << status.audioHoldMs << ",\"audio_underrun_samples\":" << status.audioUnderrunSamples << ",\"av_resyncs\":{\"video\":" << status.avResyncsVideo
         << ",\"audio\":" << status.avResyncsAudio << "}" << ",\"decode_fps\":" << status.decodeFps << ",\"codec_delay_ms\":" << status.codecDelayMs
         << ",\"encode_fps\":" << status.encodeFps << ",\"failover_active\":" << (status.failover ? "true" : "false") << ",\"timecode\":\""
         << jsonEscape(status.timecode) << "\",\"request\":\"" << jsonEscape(status.request) << "\",\"peer_url\":\""
@@ -565,6 +566,8 @@ ProcessMetrics ChannelManager::metrics() const
         item.avResyncJumpAudioMs = status.avResyncJumpAudioMs;
         item.audioDriftPpm = status.driftPpm;
         item.audioFifoMs = status.fifoMs;
+        item.audioUnderrunSamples = status.audioUnderrunSamples;
+        item.audioHoldMs = status.audioHoldMs;
         item.decodeErrors = status.decodeErrors;
         item.decodeFps = status.decodeFps;
         item.codecDelayMs = status.codecDelayMs;
