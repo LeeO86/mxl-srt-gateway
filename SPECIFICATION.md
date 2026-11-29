@@ -264,7 +264,9 @@ https://github.com/LeeO86/mxl-multiviewer/blob/main/docs/mxl-interlaced.md
     40–1000; a jump in the source timestamps, a long stall, a source restart)
     is stepped again at once, and the alignment starts over;
   - the audio is held as late as the latest audio of those grains arrived for
-    its due time, plus 10 ms, at most 1 s: a rise is inserted at once and the video waits
+    its due time, plus 10 ms, at most 1 s, also before the first alignment (up to
+    1.5.1 only once aligned: a source later than that never aligned and ran with
+    gaps of silence): a rise is inserted at once and the video waits
     as long (up to 80 ms, the first track's hold); when less would do, the hold
     shrinks by at most 0.5 ms per 25 grains. A source that sends its audio in
     bursts later than `sync_latency_ms` (FFmpeg's MPEG-TS muxer) plays a little
@@ -285,6 +287,10 @@ https://github.com/LeeO86/mxl-multiviewer/blob/main/docs/mxl-interlaced.md
   - a gap in the source's audio timestamps (a sender that skipped grains, lost
     packets) is filled with silence where it is, so the queued audio keeps its
     times; audio that is missing is no reason to hold.
+  Channel status `audio_hold_ms` is the first track's hold. When a track's queue
+  has fewer samples than the grain needs, the rest of the grain is silence and
+  counts in `audio_underrun_samples` (channel status) and
+  `ingest_audio_underrun_samples_total` (§9), summed over the tracks.
   Output is always at exactly the grain cadence (e.g. 960 samples per grain at
   50, 1601/1602 cadence at 59.94). `audio_drift_ppm` is the resampling
   correction of the first track (samples dropped + or inserted − per sample
@@ -516,6 +522,7 @@ Per channel: `channel_state`, `srt_rtt_ms`, `srt_pkt_loss_total`,
 `srt_pkt_retrans_total`, `srt_pkt_drop_total`, `srt_bitrate_bps`,
 `srt_buffer_ms`, `srt_connected`, `video_frames_out_total`, `framesync_repeats_total`,
 `framesync_drops_total`, `audio_drift_ppm`, `audio_fifo_ms`, `decode_errors_total`,
+`audio_hold_ms` and `ingest_audio_underrun_samples_total` (§5.4),
 `decode_fps`, `encode_fps`, `codec_delay_ms` (video codec delay, smoothed:
 ingest from a packet's arrival to its picture, egress from a frame into the
 encoder to its packet), `encode_latency_seconds` (histogram), `codec_info`

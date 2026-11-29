@@ -55,6 +55,10 @@ struct PipelineStatus
     double avResyncJumpAudioMs = 0;
     double driftPpm = 0;
     double fifoMs = 0;
+    // Ingest: samples the writer padded with silence because a track's queue was short (summed
+    // over the tracks), and the audio hold of the first track (ms; the video waits up to 80 ms).
+    std::uint64_t audioUnderrunSamples = 0;
+    double audioHoldMs = 0;
     std::uint64_t decodeErrors = 0;
     double decodeFps = 0;
     // Video codec delay (ms), smoothed: ingest from a packet's arrival to its picture, egress from a
