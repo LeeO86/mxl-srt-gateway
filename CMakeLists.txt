@@ -29,6 +29,7 @@ set(SRTGW_CORE_SOURCES
     src/util/net.cpp
     src/media/format.cpp
     src/media/adapt.cpp
+    src/media/field_pair.cpp
     src/media/framesync.cpp
     src/media/matrix.cpp
     src/media/v210.cpp
@@ -53,6 +54,7 @@ if(SRTGW_BUILD_TESTS)
     add_executable(unit-tests
         tests/unit/test_main.cpp
         tests/unit/test_logic.cpp
+        tests/unit/test_field_pair.cpp
     )
     target_link_libraries(unit-tests PRIVATE srtgw-core)
     target_compile_options(unit-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
@@ -73,6 +75,7 @@ if(SRTGW_HAVE_MEDIA)
         src/srt/socket.cpp
         src/media/engine.cpp
         src/media/cuda_convert.cpp
+        src/media/field_weaver.cpp
         src/mxl/domain.cpp
         src/channel/runtime.cpp
         src/ops/httpserver.cpp

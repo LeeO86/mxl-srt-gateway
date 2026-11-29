@@ -2,6 +2,7 @@
 
 #include "media/adapt.hpp"
 #include "media/cuda_convert.hpp"
+#include "media/field_weaver.hpp"
 #include "media/framesync.hpp"
 #include "media/matrix.hpp"
 #include "media/slate.hpp"
@@ -1137,6 +1138,11 @@ void IngestPipeline::runIo()
         // TAI arrival of each video packet by its PTS (ns), for the codec delay.
         std::map<std::int64_t, std::int64_t> arrivals;
         std::vector<PtsUnwrap> unwrap;
+        // HEVC field pictures (one field per picture) woven back into frames.
+        FieldWeaver weaver(fmt->streams[videoStream]->codecpar->codec_id, hardware, config_.sourceScan, config_.id);
+        // Adapter rebuilds in the last 10 s, to warn about a source whose format flips.
+        std::deque<std::int64_t> rebuildsMs;
+        std::int64_t rebuildWarnMs = 0;
         AVPacket* packet = av_packet_alloc();
         AVFrame* frame = av_frame_alloc();
         AVFrame* filtered = av_frame_alloc();
@@ -1181,10 +1187,16 @@ void IngestPipeline::runIo()
                         arrivals.erase(arrivals.begin());
                     }
                 }
+                weaver.packet(packet);
                 if (avcodec_send_packet(videoCtx, packet) >= 0)
                 {
                     while (avcodec_receive_frame(videoCtx, frame) >= 0)
                     {
+                        auto const weaving = weaver.push(frame, fmt->streams[videoStream]->time_base, av_guess_frame_rate(fmt, fmt->streams[videoStream], nullptr));
+                        if (weaving == FieldWeaver::Out::Held)
+                        {
+                            continue;
+                        }
                         bool const interlaced = (frame->flags & AV_FRAME_FLAG_INTERLACED) != 0;
                         bool const top = (frame->flags & AV_FRAME_FLAG_TOP_FIELD_FIRST) != 0;
                         VideoFormat detected;
@@ -1199,6 +1211,11 @@ void IngestPipeline::runIo()
                         }
                         detected.rate.num = guessed.num > 0 ? guessed.num : 25;
                         detected.rate.den = guessed.den > 0 ? guessed.den : 1;
+                        if (weaving == FieldWeaver::Out::Woven)
+                        {
+                            // The stream's rate is its field rate: two fields are a frame.
+                            halveRate(&detected.rate.num, &detected.rate.den);
+                        }
                         for (auto const& known : knownRates())
                         {
                             if (known.sameAs(Rate{detected.rate.num, detected.rate.den, known.name}))
@@ -1218,6 +1235,20 @@ void IngestPipeline::runIo()
                             !detected.rate.sameAs(filteredSource.rate) || filteredSource.fieldOrder != detected.fieldOrder)
                         {
                             auto const plan = planAdaptation(detected, config_.target, config_.deinterlacer, config_.aspect, config_.scale, config_.sourceScan);
+                            auto const nowMs = monoNowMs();
+                            rebuildsMs.push_back(nowMs);
+                            while (nowMs - rebuildsMs.front() > 10000)
+                            {
+                                rebuildsMs.pop_front();
+                            }
+                            if (rebuildsMs.size() > 10 && nowMs - rebuildWarnMs >= 60000)
+                            {
+                                // A format that changes on every few pictures (a mis-flagged source): each
+                                // change rebuilds the adapter, and the decode falls behind.
+                                rebuildWarnMs = nowMs;
+                                log::warn("adapter_rebuilds", {{"channel", config_.id}, {"count_10s", std::to_string(rebuildsMs.size())}, {"source", detected.label()},
+                                                                  {"field_order", detected.fieldOrder}});
+                            }
                             auto const timeBase = fmt->streams[videoStream]->time_base;
                             bool built = false;
                             graphCuda = false;

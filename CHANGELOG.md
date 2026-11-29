@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.2 (Unreleased)
+
+### Fixes
+
+- HEVC 1080i coded as one field per picture (a user report: a Haivision Makito X4 sends 1080i25 as 1920×540 pictures at 50/s) did not work. FFmpeg's decoders give each field as its own picture. On the CPU the field order flipped with every picture, so the adapter was rebuilt for every picture (1600 `adapter_configured` in 20 s) and the channel showed no signal; on NVDEC each field was taken as a 540p50 picture and scaled into a letterboxed 1080 picture at half the vertical resolution. The ingest now weaves the fields back into frames, right after the decoder: two fields of opposite parity, one field period apart, make one frame (the first field's timestamp), so the source is 1080i25 (shown as `1080i50`) with one field order. A 1080i25 target needs no adaptation; a 1080p50 target is deinterlaced as usual. The parity comes from the decoder's field flag on the CPU and from the stream's picture timing SEI (FFmpeg's HEVC parser) on NVDEC, where the fields are woven on the GPU. Frames start on the top field; `source_scan=bff` starts them on the bottom field and `source_scan=progressive` turns weaving off. A field without its partner (a lost field, a stream that starts on a bottom field) is dropped. Only HEVC pictures of 540 or 288 rows are woven; other streams are unchanged. Tested with `tests/integration/hevc_fields.sh` (x265 field pictures of a moving bar, 1080i25 and 1080p50 targets): CPU and NVDEC `1080i50` source, the adapter set up once, 24–25 frames/s on 1080i25 and 48–50 on 1080p50, no drops, each MXL field grain one field and the bar 16 pixels on per grain. H.264 1080i25 and progressive HEVC run as in 1.5.1.
+- A warning `adapter_rebuilds` (at most once a minute) when a channel's adapter is rebuilt more than 10 times in 10 s: a source whose format flips from picture to picture.
+
 ## 1.5.1
 
 ### Features

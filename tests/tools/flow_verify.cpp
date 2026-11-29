@@ -1,15 +1,17 @@
 #include "mxl/domain.hpp"
 
+#include <fstream>
 #include <iostream>
 #include <string>
 
-// Reads a video flow for a few grains and prints width, height and grain count.
-// Usage: mxl-srt-flow-verify <domain-dir> <flow-id> <grains>
+// Reads a video flow for a few grains and prints width, height and grain count. With a
+// directory, each grain read is also written there as <grain index>.v210.
+// Usage: mxl-srt-flow-verify <domain-dir> <flow-id> <grains> [dump-dir]
 int main(int argc, char** argv)
 {
     if (argc < 4)
     {
-        std::cerr << "usage: mxl-srt-flow-verify <domain-dir> <flow-id> <grains>\n";
+        std::cerr << "usage: mxl-srt-flow-verify <domain-dir> <flow-id> <grains> [dump-dir]\n";
         return 2;
     }
     using namespace srtgw;
@@ -33,6 +35,11 @@ int main(int argc, char** argv)
             if (reader.read(index, 500000000, payload, &invalid) && !invalid && !payload.empty())
             {
                 ++got;
+                if (argc > 4)
+                {
+                    std::ofstream(std::string(argv[4]) + "/" + std::to_string(index) + ".v210", std::ios::binary)
+                        .write(reinterpret_cast<char const*>(payload.data()), static_cast<std::streamsize>(payload.size()));
+                }
             }
             ++index;
         }
