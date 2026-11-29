@@ -183,7 +183,8 @@ runtime (only that channel reconnects). Rendezvous mode is optional.
   audio).
 - Video codecs: H.264, HEVC, MPEG-2 (NVDEC or CPU); AV1 if the GPU supports it.
   4:2:0 and 4:2:2, 8- and 10-bit (NVDEC may not support 4:2:2 for all codecs —
-  fall back to CPU decode for that stream and report it).
+  fall back to CPU decode for that stream and report it). HEVC field-coded
+  interlaced video, one field per picture, is woven back to frames (§5.3).
 - Audio codecs: AAC (LC, HE), MP2, AC-3/E-AC-3 (decoder availability as built),
   SMPTE 302M (PCM), Opus.
 - Decoder selection `DECODER=auto|nvdec|cpu`; per channel the chosen decoder is
@@ -213,6 +214,13 @@ https://github.com/LeeO86/mxl-multiviewer/blob/main/docs/mxl-interlaced.md
 
 - Detection: field order, scan and aspect come from the stream; per channel an
   override (`source_scan=auto|progressive|tff|bff`) handles mis-flagged streams.
+- HEVC field-coded interlaced video, one field per picture (e.g. 1080i as
+  1920×540 pictures at 50/s), is woven back to frames before detection: two
+  fields of opposite parity, one field period apart, make one frame, so the
+  source is 1080i at the frame rate. Frames start on the top field (the field
+  order is tff); `source_scan=bff` starts them on the bottom field,
+  `source_scan=progressive` turns weaving off. A field without its partner is
+  dropped.
 - Deinterlacer selection: `bwdif` (default), `yadif`, `weave` (none); on GPU the
   CUDA variant when available, else CPU.
 - Conversion to v210 (10-bit 4:2:2) at the end of the adapter; 8-bit sources are
