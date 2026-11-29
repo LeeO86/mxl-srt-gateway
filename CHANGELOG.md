@@ -11,8 +11,8 @@
   Measured on the lab host (CPU decode, sync latency 120, an ffmpeg sender with H.264 + a continuous 1 kHz AAC tone, its video PTS shifted 300 ms after the DTS so that the audio is 300 ms late by the mapping; 27 s of the MXL audio after 3 s):
   - 1080p50, 12 Mbit/s: 1.5.1 11.8 % exact zeros, 3.8 runs a second (320 to 3840 samples, multiples of 64); now 0.07 %, the underrun counter flat after the start, hold 288–290 ms. The few runs left (8 in 27 s, 39–232 samples) are rises of the hold, which are inserted as silence at once by design;
   - the same sender without the shift: 0 % in both.
-  - `tests/integration/late_audio.sh` (720p50, the video shifted 320 ms, 20 s after 5 s, then the same sender on time): 1.5.1 8.5 % exact zeros; now 0.07–0.11 % in 4 runs, no run of 960 samples or more (at most 384), no underrun, hold 364–379 ms.
-  - At 25p the late source still runs short now and then (30–75 underrun samples a second, 0.1–0.3 % exact zeros; 1.5.1: 8.9 %).
+  - `tests/integration/late_audio.sh` (720p50, the video shifted 320 ms, 20 s after 5 s, then the same sender on time): 1.5.1 8.5 % exact zeros; now 0.06–0.11 % in 6 runs (one in CI), longest run 394 samples (817 once, in CI, after the switch to the on-time sender), 0–92 underrun samples in 20 s (1.5.1: about 80 000), hold 360–379 ms. The test allows less than 1 %, runs below 1920 samples and fewer than 1920 underrun samples.
+  - The queue still runs short by a few ms now and then: rarely at 50p (above), more at 25p (30–75 underrun samples a second, 0.1–0.3 % exact zeros; 1.5.1: 8.9 %).
 
 ## 1.5.1
 
