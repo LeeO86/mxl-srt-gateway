@@ -1489,7 +1489,10 @@ void IngestPipeline::runIo()
                                 std::int64_t const duration = static_cast<std::int64_t>(got) * 1000000000LL / 48000;
                                 std::int64_t const startNs =
                                     pts != AV_NOPTS_VALUE ? av_rescale_q(pts, fmt->streams[dec.stream]->time_base, AVRational{1, 1000000000}) : queue.endPtsNs;
-                                if (queue.aligner.aligned && shared_->haveOffset)
+                                // Also while the aligner is not aligned: a source whose audio comes later than
+                                // sync_latency_ms is never aligned without a hold (until 1.5.1 it ran short,
+                                // with gaps of silence). Not before the mapping has started (its backlog).
+                                if (shared_->haveOffset && mapper.started)
                                 {
                                     // Its first sample is due when the writer's grain reaches it: TAI of its
                                     // PTS + sync_latency_ms + the video's phase on the grid (VideoPhase) - a
@@ -1582,6 +1585,7 @@ void IngestPipeline::runClock()
     std::int64_t alignedSamples = 0;
     // Audio re-anchors (AudioAligner::resynced) of all tracks, and the last one's size (ns).
     std::uint64_t audioResyncs = 0;
+    std::uint64_t audioUnderrunSamples = 0;
     std::int64_t audioJumpNs = 0;
     std::uint64_t videoResyncs = 0;
     std::int64_t videoJumpNs = 0;
@@ -1616,6 +1620,7 @@ void IngestPipeline::runClock()
         double decodeFps = 0;
         double codecDelayMs = 0;
         std::int64_t videoHoldNs = 0;
+        std::int64_t audioHoldNs = 0;
         {
             std::lock_guard const lock{shared_->mediaMu};
             for (auto const& frame : shared_->frames)
@@ -1704,7 +1709,8 @@ void IngestPipeline::runClock()
             audioCopy = shared_->audio;
             videoResyncs = shared_->videoResyncs;
             videoJumpNs = shared_->videoJumpNs;
-            videoHoldNs = shared_->audio.empty() ? 0 : std::min<std::int64_t>(shared_->audio[0].aligner.holdNs, 80000000);
+            audioHoldNs = shared_->audio.empty() ? 0 : shared_->audio[0].aligner.holdNs;
+            videoHoldNs = std::min<std::int64_t>(audioHoldNs, 80000000);
             codecDelayMs = shared_->codecDelayMs;
             auto const now = monoNowMs();
             if (shared_->decodeWindowMs != 0 && now > shared_->decodeWindowMs)
@@ -1826,6 +1832,11 @@ void IngestPipeline::runClock()
             view.frames = queue.channels > 0 ? static_cast<int>(queue.samples.size() / static_cast<std::size_t>(queue.channels)) : 0;
             view.missing = queue.samples.empty();
             views.push_back(view);
+            // The writer pads a short queue with silence.
+            if (!stale && !decision.slate && queue.channels > 0 && view.frames < samples)
+            {
+                audioUnderrunSamples += static_cast<std::uint64_t>(samples - view.frames);
+            }
             if (queue.channels > 0)
             {
                 fifoMs = std::max(fifoMs, static_cast<double>(queue.samples.size() / static_cast<std::size_t>(queue.channels)) / 48.0);
@@ -1914,6 +1925,8 @@ void IngestPipeline::runClock()
         status.drops = drops;
         status.driftPpm = drift;
         status.fifoMs = fifoMs;
+        status.audioUnderrunSamples = audioUnderrunSamples;
+        status.audioHoldMs = static_cast<double>(audioHoldNs) / 1e6;
         status.avResyncsVideo = videoResyncs;
         status.avResyncsAudio = audioResyncs;
         status.avResyncJumpVideoMs = static_cast<double>(videoJumpNs) / 1e6;

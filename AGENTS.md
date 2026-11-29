@@ -17,6 +17,7 @@ tests/integration/caller_diag.sh ./build/mxl-srt-gateway
 tests/integration/startup.sh ./build/mxl-srt-gateway
 tests/integration/stop.sh ./build/mxl-srt-gateway
 tests/integration/avsync.sh ./build/mxl-srt-gateway
+tests/integration/late_audio.sh ./build/mxl-srt-gateway
 tests/integration/egress_gaps.sh ./build/mxl-srt-gateway
 ```
 

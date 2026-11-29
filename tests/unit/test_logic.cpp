@@ -1553,6 +1553,8 @@ TEST_CASE("metrics render the channel set")
     channel.encodeLatencyBuckets = {1, 3, 0, 0, 0, 0, 0, 0};
     channel.codecDelayMs = 12.5;
     channel.connectFailures = 5;
+    channel.audioUnderrunSamples = 960;
+    channel.audioHoldMs = 372.5;
     metrics.channels.push_back(channel);
     auto const text = renderMetrics(metrics);
     CHECK(text.find("mxl_srt_gateway_channel_state{channel=\"in1\"} 4") != std::string::npos);
@@ -1568,6 +1570,8 @@ TEST_CASE("metrics render the channel set")
     CHECK(text.find("mxl_srt_gateway_egress_slate_frames_total{channel=\"in1\"} 2") != std::string::npos);
     CHECK(text.find("mxl_srt_gateway_egress_audio_silent_grains_total{channel=\"in1\"} 0") != std::string::npos);
     CHECK(text.find("mxl_srt_gateway_srt_connect_failures_total{channel=\"in1\"} 5") != std::string::npos);
+    CHECK(text.find("mxl_srt_gateway_ingest_audio_underrun_samples_total{channel=\"in1\"} 960") != std::string::npos);
+    CHECK(text.find("mxl_srt_gateway_audio_hold_ms{channel=\"in1\"} 372.5") != std::string::npos);
     // No GPU gauges: reading them ran nvidia-smi (1.4.2).
     CHECK(text.find("nvdec_sessions") == std::string::npos);
     CHECK(text.find("nvenc_sessions") == std::string::npos);

@@ -34,6 +34,8 @@ struct ChannelMetrics
     double avResyncJumpAudioMs = 0;
     double audioDriftPpm = 0;
     double audioFifoMs = 0;
+    std::uint64_t audioUnderrunSamples = 0;
+    double audioHoldMs = 0;
     double codecDelayMs = 0;
     std::uint64_t decodeErrors = 0;
     double decodeFps = 0;

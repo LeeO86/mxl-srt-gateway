@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.5.2 (Unreleased)
+
+### Fixes
+
+- An ingest whose source sends its audio later than `sync_latency_ms` (against the video's PTS → TAI mapping) wrote its audio with gaps of silence, about 5 a second, while VLC played the same stream fine (a user report). The audio hold was taken from the audio's lateness only once the audio was aligned (1.4.1), but such a source never aligns without a hold: each window of 25 grains found the queue head more than 20 ms too old and dropped it. So the hold stayed 0, the queue kept only the arrival jitter, and each time it ran short the rest of the grain was silence. The lateness now counts as soon as the video mapping has started, so the hold follows it from the start (the video waits up to 80 ms of it, as before). New, to see it:
+  - `audio_underrun_samples` in the channel status and `mxl_srt_gateway_ingest_audio_underrun_samples_total{channel}`: samples the writer padded with silence because a track's queue was short (summed over the tracks; some at the start and after a resync are normal);
+  - `audio_hold_ms` in the channel status and the `mxl_srt_gateway_audio_hold_ms{channel}` gauge: the first track's hold. Above 80 ms the audio plays that much later than the video; raise `sync_latency_ms` by as much.
+
+  Measured on the lab host (CPU decode, sync latency 120, an ffmpeg sender with H.264 + a continuous 1 kHz AAC tone, its video PTS shifted 300 ms after the DTS so that the audio is 300 ms late by the mapping; 27 s of the MXL audio after 3 s):
+  - 1080p50, 12 Mbit/s: 1.5.1 11.8 % exact zeros, 3.8 runs a second (320 to 3840 samples, multiples of 64); now 0.07 %, the underrun counter flat after the start, hold 288–290 ms. The few runs left (8 in 27 s, 39–232 samples) are rises of the hold, which are inserted as silence at once by design;
+  - the same sender without the shift: 0 % in both.
+  - `tests/integration/late_audio.sh` (720p50, the video shifted 320 ms, 20 s after 5 s, then the same sender on time): 1.5.1 8.5 % exact zeros; now 0.07–0.11 % in 4 runs, no run of 960 samples or more (at most 384), no underrun, hold 364–379 ms.
+  - At 25p the late source still runs short now and then (30–75 underrun samples a second, 0.1–0.3 % exact zeros; 1.5.1: 8.9 %).
+
 ## 1.5.1
 
 ### Features
