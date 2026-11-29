@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.2 (Unreleased)
+## 1.5.2
 
 ### Fixes
 
