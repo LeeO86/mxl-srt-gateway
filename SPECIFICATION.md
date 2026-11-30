@@ -266,8 +266,13 @@ https://github.com/LeeO86/mxl-multiviewer/blob/main/docs/mxl-interlaced.md
   - the audio is held as late as the latest audio of those grains arrived for
     its due time, plus 10 ms, at most 1 s, also before the first alignment (up to
     1.5.1 only once aligned: a source later than that never aligned and ran with
-    gaps of silence): a rise is inserted at once and the video waits
-    as long (up to 80 ms, the first track's hold); when less would do, the hold
+    gaps of silence). The due time counts that the writer takes a grain's audio
+    about half a grain before the grain's time (MXL rounds the grain index to the
+    nearest grain; up to 1.5.2 it did not, and the queue ran short now and then).
+    The video waits as long as the hold at once (up to 80 ms, the first track's
+    hold); once aligned, the audio follows a rise of up to `av_resync_ms` with the
+    resampler, like any other error (up to 1.5.2 it was inserted as silence: a
+    gap of a few ms each time a late burst raised the hold). When less would do, the hold
     shrinks by at most 0.5 ms per 25 grains. A source that sends its audio in
     bursts later than `sync_latency_ms` (FFmpeg's MPEG-TS muxer) plays a little
     later, in lip sync, rather than with gaps. A rise or a fall of the hold by

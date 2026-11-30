@@ -778,11 +778,17 @@ TEST_CASE("audio aligner keeps the queue from running dry")
     CHECK(window(40 * ms, 30 * ms) == 0);
     CHECK(bursts.holdNs == 39500000);
     CHECK(bursts.speed == doctest::Approx(0.00025));
-    // A later burst (5 ms short of a grain, 38 ms late) holds 53 ms at once: the 13.5 ms more is
-    // inserted now (the video waits as long), the rest is a small speed.
-    CHECK(window(38 * ms, -5 * ms) == -648);
+    // A later burst (5 ms short of a grain, 38 ms late) holds 53 ms at once (the video waits as
+    // long). The audio follows the 15 ms by the resampler, no silence inserted (until 1.5.2 the
+    // 13.5 ms rise was inserted: a gap): 0.5 % slower, the most it slews.
+    CHECK(window(38 * ms, -5 * ms) == 0);
     CHECK(bursts.holdNs == 53 * ms);
-    CHECK(bursts.speed == doctest::Approx(-0.00075));
+    CHECK(bursts.speed == doctest::Approx(-0.005));
+    // A rise beyond av_resync_ms that two windows ask for is still inserted at once.
+    CHECK(window(53 * ms, -50 * ms) == 0);
+    CHECK(window(53 * ms, -50 * ms) == -2904);  // 113 - 52.5 ms (released in the window before)
+    CHECK(bursts.holdNs == 113 * ms);
+    CHECK(bursts.resynced);
     // Audio early by the mapping and a short queue ask for the same delay: it is not added twice.
     AudioAligner early;
     for (int grain = 0; grain < early.window; ++grain)

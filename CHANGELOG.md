@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.3 (Unreleased)
+
+### Fixes
+
+- An ingest with late source audio (see 1.5.2) still had short gaps of silence, a few in 20 s. Two causes:
+  - each rise of the audio hold was inserted as silence at once (since 1.4.1). The hold shrinks by 0.5 ms per 25 grains and the next late burst raises it again, so every few seconds a gap of 50 to 400 samples (up to 973 after a sender switch). Now the silence is inserted only for the first hold (and for a rise beyond `av_resync_ms`, a resync); after that, the resampler follows a rise as it follows any other small error (at most 0.5 % slower). The video still waits for the hold at once, so the audio is up to a few ms early for a second or two after a rise instead of having a gap.
+  - the queue ran short now and then: the audio's due time did not count that the writer takes a grain's audio about half a grain before the grain's time (MXL rounds the grain index to the nearest grain). The hold was 10 ms (50p) or 20 ms (25p) too short, more than its 10 ms margin at 25p. The writer now records how early it runs, and the due time takes it off.
+
+  Measured with `tests/integration/late_audio.sh`, now at 720p50 and 720p25 (a sender with its audio 320 ms late by the mapping, then the same sender on time; 20 s after 8 s): 1.5.2 at 50p 0.09 % exact zeros, 4 runs of 71–328 samples, 92 underrun samples; at 25p 0.1–0.3 %, 30–75 underrun samples a second. Now 0 runs of 64 samples or more and no underrun at both rates (late and on time); the test now fails on any. The 1080p50 sender with its video shifted 300 ms: 0.00 %, no underrun. The hold stays about the same: 365–395 ms for the late sender (1.5.2 about 370), 54–67 ms on time. Lip sync (`mxl-srt-avsync-check`, a sender with a white frame and a tone every 5 s): on time +11.3 ms at 25p and 50p (the sender's own offset), as in 1.5.2; with the video shifted 320 ms −149 ms at 25p (1.5.2 −144) and −166 ms at 50p (1.5.2 −164), within the spread of the marks (±10 ms).
+
 ## 1.5.2
 
 ### Fixes
