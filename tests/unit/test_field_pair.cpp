@@ -174,3 +174,27 @@ TEST_CASE("weave: the top field on even rows, the bottom field on odd rows")
         CHECK(frame[static_cast<std::size_t>(y * frameLinesize + width)] == 0);
     }
 }
+
+TEST_CASE("parity wait: field pictures without a parity are dropped until one is known")
+{
+    ParityWait wait;
+    CHECK(wait.drop(FieldParity::None, true));
+    CHECK(wait.drop(FieldParity::None, true));
+    CHECK_FALSE(wait.drop(FieldParity::Top, true));
+    CHECK(wait.waited == 2);
+    // Once a parity was seen, a picture without one is passed on as before.
+    CHECK_FALSE(wait.drop(FieldParity::None, true));
+}
+
+TEST_CASE("parity wait: other heights pass, and at most `limit` pictures are dropped")
+{
+    ParityWait wait;
+    CHECK_FALSE(wait.drop(FieldParity::None, false));
+    wait.limit = 3;
+    CHECK(wait.drop(FieldParity::None, true));
+    CHECK(wait.drop(FieldParity::None, true));
+    CHECK(wait.drop(FieldParity::None, true));
+    // A 540-line progressive stream: passed on after the limit.
+    CHECK_FALSE(wait.drop(FieldParity::None, true));
+    CHECK(wait.waited == 3);
+}

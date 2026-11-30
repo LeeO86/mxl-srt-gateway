@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- Joining a running HEVC 1080i stream with field pictures (one field per picture) on NVDEC: about 9 s without a picture, then 4–6 video resyncs of −1.2 to −1.7 s, 4 audio resyncs and about 550–630 drops before it ran stable (a user report, reproduced with their recording). Two causes:
+  - with NVDEC the field parity comes from the HEVC parser, which knows it only once it has the stream's SPS. The first pictures after a join came without a parity and were passed on as 1920x540 pictures, so the engine briefly built a plan for 540p50 with `scale_cuda`, then the 1080i50 plan once weaving started. These pictures are now dropped until a parity is known (at most 50, then they are passed on as before: a stream of 540-line progressive pictures starts that much later; log `field_parity_unknown`). `field_weave_started` now has `waited`, the number dropped.
+  - FFmpeg's CUDA filters were PTX, which the NVIDIA driver compiles the first time a process loads one: about 9 s for `scale_cuda` on an A16, with the decoder stopped meanwhile. The backlog after it made the video mapping step several times and most of its frames came too late. The filters are now built as ready-made GPU code for Turing to Blackwell (sm_75, 80, 86, 89, 90, 120) plus the PTX for other GPUs (`docker/clang-fatbin.sh`, ptxas and fatbinary of the CUDA toolkit), so they load at once. This also helps any other CUDA plan built for the first time, e.g. `bwdif_cuda` when the first interlaced stream arrives.
+
 ## 1.5.3
 
 ### Fixes

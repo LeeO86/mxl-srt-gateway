@@ -83,7 +83,9 @@ SCTE-35, subtitles/teletext, HDR, ST 2110, RTMP/RIST/WebRTC, recording.
 - FFmpeg 7.x libraries (exact version pinned), built in the image with: libsrt not
   required (we use libsrt directly), nvcodec headers (NVDEC/NVENC via
   `ffnvcodec`), CUDA filters if available (`scale_cuda`, `bwdif_cuda` or
-  `yadif_cuda`), libx264, libx265 (optional), libsoxr (unused since 1.3.1: the
+  `yadif_cuda`; built as ready-made GPU code for the common GPU generations plus
+  PTX for others, `docker/clang-fatbin.sh`, so their first use does not wait for
+  the driver to compile them), libx264, libx265 (optional), libsoxr (unused since 1.3.1: the
   ingest resamples with libswresample's own engine, see 5.4). Record the
   configure line in `IMPLEMENTATION_PLAN.md`. Licensing: an image containing
   libx264/libx265 is GPL; document that in the README and `THIRD_PARTY_NOTICES.md`.
@@ -220,7 +222,10 @@ https://github.com/LeeO86/mxl-multiviewer/blob/main/docs/mxl-interlaced.md
   source is 1080i at the frame rate. Frames start on the top field (the field
   order is tff); `source_scan=bff` starts them on the bottom field,
   `source_scan=progressive` turns weaving off. A field without its partner is
-  dropped.
+  dropped. With NVDEC the parity comes from the HEVC parser, which knows it only
+  once it has the stream's SPS: field pictures before that (a join into a
+  running stream) are dropped, at most 50, instead of being shown as 540-line
+  pictures.
 - Deinterlacer selection: `bwdif` (default), `yadif`, `weave` (none); on GPU the
   CUDA variant when available, else CPU.
 - Conversion to v210 (10-bit 4:2:2) at the end of the adapter; 8-bit sources are

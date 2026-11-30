@@ -84,6 +84,21 @@ void halveRate(int* num, int* den)
     }
 }
 
+bool ParityWait::drop(FieldParity parity, bool fieldHeight)
+{
+    if (parity != FieldParity::None)
+    {
+        known = true;
+        return false;
+    }
+    if (known || !fieldHeight || waited >= limit)
+    {
+        return false;
+    }
+    ++waited;
+    return true;
+}
+
 bool isFieldHeight(int height)
 {
     return height == 540 || height == 288;
