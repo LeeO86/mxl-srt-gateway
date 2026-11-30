@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.3 (Unreleased)
+## 1.5.3
 
 ### Fixes
 
