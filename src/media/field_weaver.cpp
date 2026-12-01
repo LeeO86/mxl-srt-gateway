@@ -104,6 +104,16 @@ FieldWeaver::Out FieldWeaver::push(AVFrame* frame, AVRational timeBase, AVRation
     if (parser_ != nullptr)
     {
         parity = parities_.take(frame->pts);
+        if (wait_.drop(parity, isFieldHeight(frame->height)))
+        {
+            av_frame_unref(frame);
+            if (wait_.waited == wait_.limit)
+            {
+                // From the next picture on they are passed on as pictures.
+                log::warn("field_parity_unknown", {{"channel", channel_}, {"dropped", std::to_string(wait_.waited)}});
+            }
+            return Out::Held;
+        }
     }
     else if ((frame->flags & AV_FRAME_FLAG_INTERLACED) != 0)
     {
@@ -158,7 +168,8 @@ FieldWeaver::Out FieldWeaver::push(AVFrame* frame, AVRational timeBase, AVRation
     {
         weaving_ = true;
         log::info("field_weave_started", {{"channel", channel_}, {"first_field", pairer_.first() == FieldParity::Top ? "top" : "bottom"},
-                                             {"field_height", std::to_string(frame->height / 2)}, {"nvdec", parser_ != nullptr ? "true" : "false"}});
+                                             {"field_height", std::to_string(frame->height / 2)}, {"nvdec", parser_ != nullptr ? "true" : "false"},
+                                             {"waited", std::to_string(wait_.waited)}});
     }
     return Out::Woven;
 }

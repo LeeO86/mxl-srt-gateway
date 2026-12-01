@@ -45,6 +45,7 @@ private:
     std::string channel_;
     FieldPairer pairer_;
     FieldParityMap parities_;
+    ParityWait wait_;
     AVCodecParserContext* parser_ = nullptr;
     AVCodecContext* parserCtx_ = nullptr;
     AVFrame* held_ = nullptr;

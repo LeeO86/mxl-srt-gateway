@@ -65,6 +65,22 @@ private:
     std::map<std::int64_t, FieldParity> map_;
 };
 
+// NVDEC: the HEVC parser knows a field's parity only once it has the stream's SPS, so after a
+// join into a running stream the first field pictures come without one. Passed on as pictures,
+// they made the engine build a plan for 540-line video at the field rate; the first time in a
+// process that also compiled the CUDA scaler for about 9 s, and the backlog after it gave
+// resyncs and about 600 drops (1.5.3). Such pictures are dropped until a parity is known, at
+// most `limit` of them: a stream of 540-line progressive pictures then starts that much later.
+struct ParityWait
+{
+    int limit = 50;
+    int waited = 0;
+    bool known = false;
+
+    // `fieldHeight`: the picture is as high as a field. true: drop the picture.
+    [[nodiscard]] bool drop(FieldParity parity, bool fieldHeight);
+};
+
 // The frame rate of fields woven in pairs: half the field rate (50 -> 25, 60000/1001 -> 30000/1001).
 void halveRate(int* num, int* den);
 

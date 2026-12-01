@@ -3,6 +3,8 @@
 # FFmpeg is built in-tree with NVDEC, NVENC and the CUDA filters.
 # The filters are compiled with Clang's NVPTX backend (--enable-cuda-llvm).
 # FFmpeg marks --enable-cuda-nvcc nonfree, which this GPL image cannot enable.
+# docker/clang-fatbin.sh turns clang's PTX into ready-made GPU code (ptxas), so a filter loads
+# at once instead of being compiled by the driver on first use (about 9 s for scale_cuda).
 # libcuda, libnvidia-encode and libnvcuvid come from the NVIDIA Container Toolkit
 # when the container is started with a GPU (NVIDIA_DRIVER_CAPABILITIES below).
 # Those libraries are dlopened, so the process starts with no GPU.
@@ -72,6 +74,7 @@ RUN git init /tmp/srt \
 
 RUN git clone --depth 1 --branch "${NVCODEC_REF}" https://github.com/FFmpeg/nv-codec-headers.git /tmp/nv-codec-headers \
     && make -C /tmp/nv-codec-headers install PREFIX=/usr/local
+COPY docker/clang-fatbin.sh /usr/local/bin/clang-fatbin
 RUN git init /tmp/ffmpeg \
     && git -C /tmp/ffmpeg remote add origin https://github.com/FFmpeg/FFmpeg.git \
     && git -C /tmp/ffmpeg fetch --depth 1 origin "${FFMPEG_REF}" \
@@ -85,7 +88,7 @@ RUN git init /tmp/ffmpeg \
         --enable-openssl \
         --enable-ffnvcodec --enable-nvdec --enable-nvenc \
         --enable-cuda-llvm \
-        --nvcc=clang \
+        --nvcc=clang-fatbin \
         --nvccflags="--cuda-gpu-arch=sm_75 -O2" \
         --extra-cflags="-I/usr/local/cuda/include -I/usr/local/include" \
         --extra-ldflags="-L/usr/local/cuda/lib64 -L/usr/local/lib" \
