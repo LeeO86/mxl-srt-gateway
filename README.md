@@ -49,6 +49,7 @@ tests/integration/stop.sh ./build/mxl-srt-gateway
 tests/integration/avsync.sh ./build/mxl-srt-gateway
 tests/integration/egress_gaps.sh ./build/mxl-srt-gateway
 tests/integration/hevc_fields.sh ./build/mxl-srt-gateway
+tests/integration/ui_slow_client.sh ./build/mxl-srt-gateway
 ```
 
 Pins, recorded in `IMPLEMENTATION_PLAN.md`:

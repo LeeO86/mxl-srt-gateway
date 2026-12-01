@@ -115,5 +115,8 @@ jobs:
       - name: Shutdown
         run: tests/integration/shutdown.sh ./build/mxl-srt-gateway
 
+      - name: Slow web UI client
+        run: tests/integration/ui_slow_client.sh ./build/mxl-srt-gateway
+
       - name: Stop with many channels
         run: tests/integration/stop.sh ./build/mxl-srt-gateway

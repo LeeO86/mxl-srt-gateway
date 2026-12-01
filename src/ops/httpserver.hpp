@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -42,8 +43,10 @@ public:
     void broadcast(std::string const& text);
 
 private:
+    struct WsClient;
     void acceptLoop();
     void handle(int fd);
+    void serveWebSocket(WsClient& client);
 
     HttpHandler handler_;
     int port_ = 0;
@@ -51,6 +54,6 @@ private:
     std::atomic<bool> running_{false};
     std::thread thread_;
     std::mutex clientsMu_;
-    std::vector<int> clients_;
+    std::vector<std::shared_ptr<WsClient>> clients_;
 };
 } // namespace srtgw
