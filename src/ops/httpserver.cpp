@@ -1,15 +1,20 @@
 #include "ops/httpserver.hpp"
 
+#include "util/logging.hpp"
 #include "util/sha1.hpp"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
+#include <deque>
 #include <sstream>
 
 namespace srtgw
@@ -47,28 +52,64 @@ std::string readHeaders(int fd)
     return data;
 }
 
-void wsSend(int fd, std::string const& text)
+// A UI client that falls this far behind is dropped; its page reconnects by itself.
+constexpr std::size_t kMaxQueuedFrames = 64;
+constexpr std::size_t kMaxQueuedBytes = 1024 * 1024;
+
+std::string wsFrame(std::string const& text)
 {
     std::string frame;
     frame.push_back(static_cast<char>(0x81));
-    if (text.size() < 126)
+    auto const size = text.size();
+    if (size < 126)
     {
-        frame.push_back(static_cast<char>(text.size()));
+        frame.push_back(static_cast<char>(size));
     }
-    else if (text.size() < 65536)
+    else if (size < 65536)
     {
         frame.push_back(126);
-        frame.push_back(static_cast<char>((text.size() >> 8) & 0xff));
-        frame.push_back(static_cast<char>(text.size() & 0xff));
+        frame.push_back(static_cast<char>((size >> 8) & 0xff));
+        frame.push_back(static_cast<char>(size & 0xff));
     }
     else
     {
-        return;
+        frame.push_back(127);
+        for (int shift = 56; shift >= 0; shift -= 8)
+        {
+            frame.push_back(static_cast<char>((static_cast<unsigned long long>(size) >> shift) & 0xff));
+        }
     }
     frame += text;
-    sendAll(fd, frame);
+    return frame;
+}
+
+std::string peerOf(int fd)
+{
+    sockaddr_in addr{};
+    socklen_t length = sizeof(addr);
+    if (::getpeername(fd, reinterpret_cast<sockaddr*>(&addr), &length) != 0)
+    {
+        return "-";
+    }
+    char ip[INET_ADDRSTRLEN] = {};
+    ::inet_ntop(AF_INET, &addr.sin_addr, ip, sizeof(ip));
+    return std::string(ip) + ":" + std::to_string(ntohs(addr.sin_port));
 }
 } // namespace
+
+// One UI client of /api/v1/events. broadcast() only appends frames to `out` (under clientsMu_);
+// the client's own thread sends them without blocking and never while holding the lock. Before,
+// broadcast() sent to every client itself while holding the lock, so one client that read slowly
+// or not at all (a sleeping laptop, a frozen tab) stopped the updates of all clients and the
+// shutdown waited for it.
+struct HttpServer::WsClient
+{
+    int fd = -1;
+    std::string peer;
+    std::deque<std::string> out;
+    std::size_t queuedBytes = 0;
+    bool tooSlow = false;
+};
 
 std::string HttpRequest::header(std::string const& name) const
 {
@@ -157,11 +198,11 @@ void HttpServer::stop()
     {
         thread_.join();
     }
+    // Wakes the clients' threads; each closes its own socket.
     std::lock_guard const lock{clientsMu_};
-    for (int fd : clients_)
+    for (auto const& client : clients_)
     {
-        ::shutdown(fd, SHUT_RDWR);
-        ::close(fd);
+        ::shutdown(client->fd, SHUT_RDWR);
     }
     clients_.clear();
 }
@@ -173,14 +214,92 @@ int HttpServer::port() const
 
 void HttpServer::broadcast(std::string const& text)
 {
+    auto const frame = wsFrame(text);
     std::lock_guard const lock{clientsMu_};
-    std::vector<int> alive;
-    for (int fd : clients_)
+    for (auto const& client : clients_)
     {
-        wsSend(fd, text);
-        alive.push_back(fd);
+        if (client->tooSlow)
+        {
+            continue;
+        }
+        if (client->out.size() >= kMaxQueuedFrames || client->queuedBytes + frame.size() > kMaxQueuedBytes)
+        {
+            client->tooSlow = true; // its thread logs it and closes the connection
+            continue;
+        }
+        client->out.push_back(frame);
+        client->queuedBytes += frame.size();
     }
-    clients_.swap(alive);
+}
+
+void HttpServer::serveWebSocket(WsClient& client)
+{
+    ::fcntl(client.fd, F_SETFL, ::fcntl(client.fd, F_GETFL) | O_NONBLOCK);
+    std::string sending; // the frame being sent; only this thread touches it
+    std::size_t offset = 0;
+    while (running_.load())
+    {
+        {
+            std::lock_guard const lock{clientsMu_};
+            if (client.tooSlow)
+            {
+                log::warn("ui_client_dropped", {{"peer", client.peer}, {"reason", "too slow: updates kept piling up"}});
+                return;
+            }
+            if (sending.empty() && !client.out.empty())
+            {
+                sending = std::move(client.out.front());
+                client.out.pop_front();
+                client.queuedBytes -= sending.size();
+                offset = 0;
+            }
+        }
+        // Wait at most 50 ms for the page to send something or for room to send; new frames
+        // are picked up on the next round.
+        pollfd ready{};
+        ready.fd = client.fd;
+        ready.events = static_cast<short>(POLLIN | (sending.empty() ? 0 : POLLOUT));
+        if (::poll(&ready, 1, 50) < 0)
+        {
+            if (errno == EINTR)
+            {
+                continue;
+            }
+            return;
+        }
+        if ((ready.revents & (POLLERR | POLLNVAL)) != 0)
+        {
+            return;
+        }
+        if ((ready.revents & (POLLIN | POLLHUP)) != 0)
+        {
+            char buf[256];
+            auto const n = ::recv(client.fd, buf, sizeof(buf), 0);
+            if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
+            {
+                return; // closed by the page
+            }
+        }
+        if (!sending.empty() && (ready.revents & POLLOUT) != 0)
+        {
+            auto const n = ::send(client.fd, sending.data() + offset, sending.size() - offset, MSG_NOSIGNAL);
+            if (n < 0)
+            {
+                if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+                {
+                    return;
+                }
+            }
+            else
+            {
+                offset += static_cast<std::size_t>(n);
+                if (offset == sending.size())
+                {
+                    sending.clear();
+                }
+            }
+        }
+    }
 }
 
 void HttpServer::acceptLoop()
@@ -199,6 +318,10 @@ void HttpServer::acceptLoop()
         {
             continue;
         }
+        // Normal replies: a client that does not take the reply within 2 s is given up.
+        timeval timeout{};
+        timeout.tv_sec = 2;
+        ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
         std::thread(&HttpServer::handle, this, fd).detach();
     }
 }
@@ -287,21 +410,18 @@ void HttpServer::handle(int fd)
             ::close(fd);
             return;
         }
+        auto client = std::make_shared<WsClient>();
+        client->fd = fd;
+        client->peer = peerOf(fd);
         {
             std::lock_guard const lock{clientsMu_};
-            clients_.push_back(fd);
+            clients_.push_back(client);
         }
-        while (running_.load())
+        serveWebSocket(*client);
         {
-            char buf[64];
-            auto const n = ::recv(fd, buf, sizeof(buf), 0);
-            if (n <= 0)
-            {
-                break;
-            }
+            std::lock_guard const lock{clientsMu_};
+            clients_.erase(std::remove(clients_.begin(), clients_.end(), client), clients_.end());
         }
-        std::lock_guard const lock{clientsMu_};
-        clients_.erase(std::remove(clients_.begin(), clients_.end(), fd), clients_.end());
         ::close(fd);
         return;
     }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.5
+
+### Fixes
+
+- **A slow web UI client no longer freezes the UI of everyone else or the shutdown.** The status updates (`/api/v1/events`, 4 per second) were sent to every UI client in turn, waiting for each one. One client that read slowly or not at all (a sleeping laptop, a frozen browser tab, a dropped Wi-Fi) stopped the updates for all other clients, and SIGTERM waited for it until the kubelet killed the pod. Each UI client now has its own small queue that is sent without waiting; a client more than 64 updates or 1 MiB behind is disconnected (log `ui_client_dropped` with its address) and its page reconnects. Normal HTTP replies give up after 2 s on a client that does not take them. Updates larger than 64 KB (many channels) were dropped before; they are now sent. New test `tests/integration/ui_slow_client.sh`.
+
 ## 1.5.4
 
 ### Fixes

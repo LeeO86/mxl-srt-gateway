@@ -454,6 +454,9 @@ corporate firewall. Therefore:
 - REST under `/api/v1/…` (channels CRUD, status, statistics, config, info,
   domains), WebSocket `/api/v1/events`; `/livez`, `/readyz`, `/statusz`,
   `/metrics` on `WEB_PORT`.
+- `/api/v1/events` sends to each client from its own queue without waiting; a client more than
+  64 updates or 1 MiB behind is disconnected (log `ui_client_dropped`), so one slow client cannot
+  hold up the others or the shutdown. Normal HTTP replies give up after 2 s (`SO_SNDTIMEO`).
 - Unauthenticated by design (lab network), like the siblings; SRT passphrases are
   write-only in the UI and returned by the API only on an explicit `?secrets=1`
   (`GET /config/export`, `GET /channels/:id/peer-url`: the far end's `srt://` URL).
