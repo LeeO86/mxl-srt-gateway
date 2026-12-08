@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- **A renamed channel now shows its new label in NMOS.** The NMOS resources of a channel (ingest: sources, flows, senders; egress: receivers) kept the label they had when the process started, because their ids come from the channel id and the sync only added resources that did not exist yet. The registry, controllers and anything that finds senders and receivers by label (`<label> video`, `<label> audio`) saw the old name until a restart. The sync now also updates the label and the group hint of an existing resource when they differ, with a new `version` so the registry takes the update; resources that did not change are left alone.
+
 ## 1.5.5
 
 ### Fixes
