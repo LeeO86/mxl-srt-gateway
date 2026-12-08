@@ -112,6 +112,9 @@ jobs:
       - name: Start-up with stale flows
         run: tests/integration/startup.sh ./build/mxl-srt-gateway 20
 
+      - name: NMOS labels follow a renamed channel
+        run: tests/integration/nmos_rename.sh ./build/mxl-srt-gateway
+
       - name: Shutdown
         run: tests/integration/shutdown.sh ./build/mxl-srt-gateway
 
