@@ -57,6 +57,7 @@ import json, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 log_path, port = sys.argv[1], int(sys.argv[2])
 nodes = set()
+seen = set()  # ids registered before: an update answers 200, like a real registry
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
@@ -85,12 +86,14 @@ class Handler(BaseHTTPRequestHandler):
             data = doc.get("data", {})
             if doc.get("type") == "node":
                 nodes.add(data.get("id"))
+            code = 200 if data.get("id") in seen else 201
+            seen.add(data.get("id"))
             with open(log_path, "a", encoding="utf-8") as log:
                 log.write(json.dumps({"type": doc.get("type"), "id": data.get("id"),
                                       "label": data.get("label"), "version": data.get("version")}) + "\n")
         except ValueError:
-            pass
-        self._send(201, body)
+            code = 201
+        self._send(code, body)
     def do_DELETE(self):
         self._send(204)
     def log_message(self, fmt, *args):
