@@ -23,7 +23,7 @@ spec:
         supplementalGroups: [1000]
       containers:
         - name: gateway
-          image: ghcr.io/leeo86/mxl-srt-gateway:1.5.5
+          image: ghcr.io/leeo86/mxl-srt-gateway:1.5.6
           env:
             - name: DECODER
               value: auto
