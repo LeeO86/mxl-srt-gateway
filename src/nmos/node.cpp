@@ -339,9 +339,34 @@ void NmosNode::start()
                 nmos::insert_resource(nodeModel.node_resources, std::move(device));
 
                 auto ensure = [&](nmos::resources& resources, nmos::resource&& resource) {
-                    if (nmos::find_resource(resources, resource.id) == resources.end())
+                    auto const found = nmos::find_resource(resources, resource.id);
+                    if (found == resources.end())
                     {
                         nmos::insert_resource(resources, std::move(resource));
+                        return;
+                    }
+                    // The ids come from the channel id, so a renamed channel finds its resources here.
+                    // Carry the new label and group hint over, with a new version: the registry only
+                    // takes an update whose version is newer. Untouched when nothing changed.
+                    auto const changed = [&](utility::string_t const& field) {
+                        return resource.data.has_field(field) &&
+                               (!found->data.has_field(field) || found->data.at(field) != resource.data.at(field));
+                    };
+                    bool const labelChanged = changed(nmos::fields::label);
+                    bool const tagsChanged = changed(nmos::fields::tags);
+                    if (labelChanged || tagsChanged)
+                    {
+                        nmos::modify_resource(resources, resource.id, [&](nmos::resource& existing) {
+                            if (labelChanged)
+                            {
+                                existing.data[nmos::fields::label] = resource.data.at(nmos::fields::label);
+                            }
+                            if (tagsChanged)
+                            {
+                                existing.data[nmos::fields::tags] = resource.data.at(nmos::fields::tags);
+                            }
+                            existing.data[nmos::fields::version] = web::json::value::string(nmos::make_version());
+                        });
                     }
                 };
                 auto sync = [&] {
