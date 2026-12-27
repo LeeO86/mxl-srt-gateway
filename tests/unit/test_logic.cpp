@@ -130,16 +130,16 @@ TEST_CASE("platform settings keep aliases and reject bad announce addresses")
     CHECK(querySet.config.nmosQueryPort == 4002);
 
     CHECK_THROWS_AS(loadFromSources({}, "", {{"NMOS_TAGS", "[1]"}}), ConfigError);
-    auto const tags = loadFromSources({}, "", {{"NMOS_TAGS", "{\"urn:x-srf:production\":[\"sport-sa\"],\"urn:x-srf:function\":[\"srt1\"]}"}});
-    CHECK(tags.config.nmosTagsJson.find("sport-sa") != std::string::npos);
+    auto const tags = loadFromSources({}, "", {{"NMOS_TAGS", "{\"urn:x-example:production\":[\"studio-1\"],\"urn:x-example:function\":[\"srt1\"]}"}});
+    CHECK(tags.config.nmosTagsJson.find("studio-1") != std::string::npos);
     CHECK(tags.config.cleanupOnExit == false);
     CHECK(loadFromSources({}, "", {{"MXL_CLEANUP_ON_EXIT", "true"}}).config.cleanupOnExit);
     CHECK(loadFromSources({}, "", {}).config.stateDir == "/config");
     CHECK(loadFromSources({}, "", {}).config.shutdownTimeoutS == 10);
     CHECK(loadFromSources({}, "", {}).config.nmosDnsSd == false);
 
-    auto const a = makeNmosIds("sport-sa-srtgw");
-    auto const b = makeNmosIds("sport-sa-srtgw");
+    auto const a = makeNmosIds("studio-1-srtgw");
+    auto const b = makeNmosIds("studio-1-srtgw");
     CHECK(a.node == b.node);
     CHECK(a.domain == b.domain);
     CHECK(a.node != makeNmosIds("other").node);
@@ -1174,7 +1174,7 @@ TEST_CASE("a video mapping step moves the queued audio up to 1 s, beyond it the 
     CHECK(mapShiftSamples(1000 * ms) == 48000);
     CHECK(mapShiftSamples(-40000 * ms) == -1920000);
     CHECK(mapShiftSamples(1000 * ms + 1) == kClearQueue);
-    // 1.4.6 on test-all-srt: the 33-bit wrap, 95 443 718 ms, inserted 18 GB of silence per channel.
+    // Seen with 1.4.6: the 33-bit wrap, 95 443 718 ms, inserted 18 GB of silence per channel.
     CHECK(mapShiftSamples(95443718 * ms) == kClearQueue);
 }
 

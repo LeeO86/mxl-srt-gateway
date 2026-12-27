@@ -581,7 +581,7 @@ Grafana dashboard in `deploy/grafana/`.
   test flow (mxl-test-player or mxl-decklink mock) and sending SRT to a second
   instance's ingest listener on the same host (loopback), whose MXL output is
   routed to mxl-webrtc-monitor. Host-network Compose file for real hosts.
-- Kubernetes Deployment (and GPU variant) that `mxl-poc-platform` can vendor;
+- Kubernetes Deployment (and GPU variant) that a platform can vendor;
   ServiceMonitor; ConfigMap; PVC or hostPath for `/config`.
 - CI as siblings: build, unit and integration tests (CPU paths), GHCR image
   `ghcr.io/leeo86/mxl-srt-gateway`, tags `vX.Y.Z`/`X.Y`/`X`/`latest`,

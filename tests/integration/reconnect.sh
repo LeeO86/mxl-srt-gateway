@@ -115,7 +115,7 @@ for _ in $(seq 1 20); do
   sleep 0.5
 done
 
-# Caller: the remote listener (a codec such as a Tieline) drops and comes back.
+# Caller: the remote listener (a hardware codec) drops and comes back.
 send "srt://127.0.0.1:19210?mode=listener&latency=120" 30 1280x720 25 libx264 0
 sleep 5
 check_writing rx-caller "caller, first connection"
