@@ -157,6 +157,12 @@ echo "steady flow: no reopen in 10 s"
 before="$(count '"event":"mxl_flow_reopen","channel":"tx1","reason":"stalled"')"
 kill -USR1 "$WPID"
 sleep 4
+curl -fsS "$API/channels/tx1/status" | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+print("paused writer state", s["state"], "repeated", s["repeated_frames"], "slate", s["slate_frames"])
+# Not the last picture as if it were live: hold_ms (500), then the slate.
+assert s["state"] == "no_signal" and s["repeated_frames"] >= 10 and s["slate_frames"] >= 60, s'
 after="$(count '"event":"mxl_flow_reopen","channel":"tx1","reason":"stalled"')"
 [ "$((after - before))" = 1 ] || { echo "a paused writer gave $((after - before)) stall reopens, not 1" >&2; exit 1; }
 grep '"reason":"stalled"' "$WORK/gw.log" | tail -1 | grep -q "\"video\":\"$VIDEO\",\"audio\":\"$AUDIO\""

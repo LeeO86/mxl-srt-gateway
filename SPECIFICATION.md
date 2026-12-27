@@ -386,6 +386,8 @@ corporate firewall. Therefore:
   first good grain after it is sent at once. Counted in
   `egress_repeated_frames_total` and `egress_slate_frames_total`; audio the
   flow does not have in time is silence (`egress_audio_silent_grains_total`).
+  A flow whose head stands still for two source frames counts as missing too:
+  its newest grain stays valid and would be sent as a frozen live picture.
 - A re-created flow (the writer restarted: same flow id, new files) is opened
   again within about 1 s, without a channel restart: every 250 ms the egress
   checks the flow's `data` file against the device/inode it opened, and MXL's
@@ -623,7 +625,8 @@ Grafana dashboard in `deploy/grafana/`.
      activation of the same flow, a deactivation (readers released) and activation
      with the writer restarted in between, and a channel restart open it fresh.
      A steady flow is not reopened in 10 s; a paused writer (flows kept)
-     costs exactly one stall reopen of video and audio. Audio from another
+     costs exactly one stall reopen of video and audio and shows the slate
+     after `hold_ms`. Audio from another
      domain than the video, and audio without a video, are sent.
   9. Lip sync after a source restart (`tests/integration/avsync.sh`, marks
      measured by `mxl-srt-avsync-check` on the ingest's MXL output): the MXL
