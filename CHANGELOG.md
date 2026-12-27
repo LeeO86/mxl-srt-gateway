@@ -7,6 +7,8 @@
 - **`/readyz` stays 200 when the NMOS registry is lost later.** Before, one registry failure made every gateway "not ready" and took its web access away. It is 200 once the output flows of the ingest channels exist and the node was registered once since the start; before that 503 with a `reason`. The body has the new field `nmos_registered`. The registry is asked once a second in the background, so `/readyz` answers at once. New test `tests/integration/readiness.sh`.
 - The start checks that the host's `CLOCK_TAI` is 37 s ahead of UTC and logs an error (`tai_offset_wrong`) if not. `timing_trusted` in `/readyz` says the same. The gateway starts anyway.
 - New metrics `mxl_srt_gateway_nmos_registered`, `mxl_srt_gateway_timing_trusted` and `mxl_srt_gateway_build_info` (labels `version`, `mxl`). Every metric now has its `# TYPE` line; names and labels are unchanged.
+- A configuration file (`SRTGW_CONFIG_FILE`) that does not exist yet is no longer an error (exit 78): the gateway starts with the environment and the defaults, logs `config_file_missing`, and the first change creates the file. So an empty state volume needs no init container that writes a file first. A file that cannot be read or is not JSON still exits 78.
+- The Kubernetes examples drop all capabilities. New in the README: flows, labels, shared memory and what an import replaces; `docs/contract-conformance.md` lists the state against the media function contract.
 - A `vX.Y.Z` tag now also creates the GitHub release: the CHANGELOG section, the image digest and the deploy manifests. The tag must match the version in `CMakeLists.txt`, and an image tag that exists is never pushed again.
 
 ### Fixes

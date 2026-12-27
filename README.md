@@ -110,7 +110,7 @@ the secret; they are never logged and are omitted from the API unless
 | `SRT_PEER_URL_HOST` | empty | host name or IP in the channels' `peer_url` (the copyable `srt://` line) instead of the announced address, e.g. the node's or an edge's name when the announced address is a pod IP that nobody outside the cluster can reach. Only the peer URL uses it |
 | `HOST_ID` | hostname | identity used in the default seed. It is not announced as an address |
 | `LOG_LEVEL` | `info` | |
-| `SRTGW_CONFIG_FILE` | unset | JSON file of the settings above plus `channels` |
+| `SRTGW_CONFIG_FILE` | unset | JSON file of the settings above plus `channels`. When it does not exist yet, the gateway starts without it (log `config_file_missing`) and the first change creates it |
 
 A change of any setting but `LOG_LEVEL` needs a restart (`restart_required` in
 `GET /config`); channel changes apply at once. The environment beats the file,
@@ -283,6 +283,33 @@ neither `egress.audio_tracks` nor `egress.audio_preset` keeps the channel
 default, 8 stereo AAC tracks of MXL channels 1–16 (`8x-stereo-aac`); on the
 lab host those 8 encoders take about 0.9 of a core in the egress loop. Set
 `audio_preset` (`stereo` is one track of channels 1–2) or the tracks.
+
+## Flows and labels
+
+The channels come from the configuration file or the UI. Each ingest writes one
+`video/v210` flow in its target format and one `audio/float32` flow (48 kHz) per
+audio output (default one with 16 channels); each egress has one video and one
+audio receiver. All ids come from `NMOS_SEED` and the channel id, so sorting,
+renaming or deleting other channels does not change them. **Another target format
+is another flow id**: receivers of that flow have to be connected again.
+
+NMOS labels are `<channel label> video` for the video sender or receiver and
+`<channel label> audio` for the audio; the group hints are `<channel label>:Video`
+and `<channel label>:Audio <n>`. Give each channel its own label: two channels with
+the same one cannot be told apart by label.
+
+Shared memory per ingest and second of history (`MXL_HISTORY_DURATION_MS`): video
+5.5 MB per 1080-line frame, about 280 MB at 1080p50; audio about 0.4 MB per
+channel. It counts towards the memory limit of the gateway's container.
+
+`POST /api/v1/config/import` replaces the global settings and the whole channel
+list (a document without `channels` removes them), also while channels run; the
+globals then need a restart. Channels that exist keep their passphrases when the
+document has none. The export does not have the IS-05 connections; they are in
+`routes.json`.
+
+The state of this function against the media function contract is in
+[`docs/contract-conformance.md`](docs/contract-conformance.md).
 
 ## Caller failures and the peer URL
 

@@ -213,6 +213,17 @@ curl -fsS -X POST "$API/channels/tx1/route" -H 'content-type: application/json' 
 sleep 2
 check_audio "audio without video"
 
+# The flow is replaced after its last grain was invalid, then by one with another rate and raster.
+route
+sleep 1
+kill -USR2 "$WPID"
+sleep 0.2
+stop_writer
+SRTGW_WRITER_RATE=50 SRTGW_WRITER_HEIGHT=1080 start_writer
+sleep 1.5
+check_moving "replaced after an invalid grain by 1080p50"
+check_audio "replaced after an invalid grain by 1080p50"
+
 # Domains with the source's id but without the flow (mirrors left over from a source on another
 # host): the egress takes the one that has the flow.
 for i in $(seq 1 8); do

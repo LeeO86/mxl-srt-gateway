@@ -90,6 +90,16 @@ TEST_CASE("the exports have every setting")
     }
 }
 
+TEST_CASE("a missing config file is a start with the defaults")
+{
+    std::map<std::string, std::string> globals;
+    std::string channels;
+    CHECK_NOTHROW(readConfigFile("/tmp/srtgw-no-such-file.json", &globals, &channels));
+    CHECK(loadFromSources(globals, channels, {}).config.channels.empty());
+    // There, but not a configuration.
+    CHECK_THROWS_AS(readConfigFile("/tmp", &globals, &channels), ConfigError);
+}
+
 TEST_CASE("a file is replaced as a whole or not at all")
 {
     auto const dir = std::filesystem::temp_directory_path() / ("srtgw-file-" + std::to_string(::getpid()));
@@ -1663,7 +1673,9 @@ TEST_CASE("metrics render the channel set")
     metrics.channels.push_back(channel);
     channel.id = "in2";
     metrics.channels.push_back(channel);
+    metrics.cpuSeconds = 1234567.25;
     auto const text = renderMetrics(metrics);
+    CHECK(text.find("mxl_srt_gateway_process_cpu_seconds 1234567.25\n") != std::string::npos);
     CHECK(text.find("mxl_srt_gateway_channel_state{channel=\"in1\"} 4") != std::string::npos);
     CHECK(text.find("mxl_srt_gateway_framesync_repeats_total{channel=\"in1\"} 2") != std::string::npos);
     CHECK(text.find("mxl_srt_gateway_codec_info{channel=\"in1\"") != std::string::npos);

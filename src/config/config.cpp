@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -769,6 +770,14 @@ void readConfigFile(std::string const& path, std::map<std::string, std::string>*
     std::ifstream in(path);
     if (!in)
     {
+        // An empty state directory (a new instance, or a store that was not restored) is no error:
+        // the first change saves the file.
+        std::error_code ec;
+        if (!std::filesystem::exists(path, ec) && !ec)
+        {
+            log::warn("config_file_missing", {{"path", path}, {"detail", "starting with the environment and the defaults"}});
+            return;
+        }
         throw ConfigError("cannot read config file " + path);
     }
     std::stringstream buffer;

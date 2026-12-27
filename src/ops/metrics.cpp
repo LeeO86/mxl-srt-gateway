@@ -26,6 +26,8 @@ public:
         }
         families_.emplace_back(name, std::ostringstream{});
         auto& out = families_.back().second;
+        // The default of 6 digits rounds a counter of seconds or bytes above a million.
+        out.precision(15);
         out << "# TYPE mxl_srt_gateway_" << name << " " << type << "\n";
         return out;
     }
