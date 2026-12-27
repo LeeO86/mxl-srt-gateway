@@ -116,12 +116,15 @@ count() {
 
 mkdir -p "$WORK/mxl"
 start_writer
-SRTGW_CONFIG_FILE="$WORK/config.json" stdbuf -oL -eL "$BIN" > "$WORK/gw.log" 2>&1 &
-GW=$!
-for _ in $(seq 1 20); do
-  curl -fsS http://127.0.0.1:18130/livez 2>/dev/null | grep -q ok && break
-  sleep 0.5
-done
+start_gateway() {
+  SRTGW_CONFIG_FILE="$WORK/config.json" stdbuf -oL -eL "$BIN" >> "$WORK/gw.log" 2>&1 &
+  GW=$!
+  for _ in $(seq 1 20); do
+    curl -fsS http://127.0.0.1:18130/livez 2>/dev/null | grep -q ok && break
+    sleep 0.5
+  done
+}
+start_gateway
 route
 sleep 2
 check_moving "first flow"
@@ -238,6 +241,41 @@ sleep 2
 check_moving "a domain id that is there more than once"
 check_audio "a domain id that is there more than once"
 
-kill -TERM "$GW" || true
-wait "$GW" || true
+# A source with another raster than the target stands still (paused, killed with its files left) or
+# writes only invalid grains: the slate has the target's raster, the process goes on. A gateway that
+# just started each time: whether a read past the end of the slate crashes depends on the memory.
+no_signal() {
+  sleep 3
+  curl -fsS "$API/channels/tx1/status" | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+print(sys.argv[1], "state", s["state"], "slate", s["slate_frames"], s["source_format"])
+assert s["state"] == "no_signal" and s["source_format"] == s["target_format"], s' "$1" || { echo "$1: no answer or wrong state" >&2; exit 1; }
+}
+for scan in p i; do
+  for how in paused invalid killed; do
+    kill -TERM "$GW"
+    wait "$GW" || [ $? = 143 ]
+    stop_writer
+    start_gateway
+    SRTGW_WRITER_HEIGHT=1080 SRTGW_WRITER_SCAN=$scan start_writer
+    route
+    sleep 2
+    check_moving "1080$scan source"
+    case "$how" in
+      paused) kill -USR1 "$WPID" ;;
+      invalid) kill -USR2 "$WPID" ;;
+      killed) kill -KILL "$WPID"; wait "$WPID" || true ;;
+    esac
+    no_signal "1080$scan source $how"
+    if [ "$how" = killed ]; then
+      SRTGW_WRITER_HEIGHT=1080 SRTGW_WRITER_SCAN=$scan start_writer
+      sleep 2
+      check_moving "1080$scan source is back"
+    fi
+  done
+done
+
+kill -TERM "$GW"
+wait "$GW" || [ $? = 143 ]
 echo "reopen ok"

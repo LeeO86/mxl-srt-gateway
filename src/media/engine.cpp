@@ -2721,8 +2721,11 @@ void EgressPipeline::run()
         if (!live)
         {
             state = videoRoute.active ? "no_signal" : "waiting";
+            // The slate has the target's raster, also while a reader with another raster is open.
+            source = config_.target;
         }
-        if (pictureSize != v210Size(source.width, source.height) && pictureSize != v210Size(config_.target.width, config_.target.height))
+        // The filters read width x height from the picture: a smaller buffer ended the process.
+        if (pictureSize != v210Size(source.width, source.height))
         {
             picture = slateFrame.data();
             pictureSize = slateFrame.size();
