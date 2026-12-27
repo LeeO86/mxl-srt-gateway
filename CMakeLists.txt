@@ -41,6 +41,7 @@ set(SRTGW_CORE_SOURCES
     src/config/config.cpp
     src/config/store.cpp
     src/nmos/ids.cpp
+    src/ops/httpserver.cpp
     src/ops/metrics.cpp
     src/ops/widgets.cpp
 )
@@ -79,7 +80,6 @@ if(SRTGW_HAVE_MEDIA)
         src/media/field_weaver.cpp
         src/mxl/domain.cpp
         src/channel/runtime.cpp
-        src/ops/httpserver.cpp
         src/ops/api.cpp
         src/nmos/node.cpp
     )

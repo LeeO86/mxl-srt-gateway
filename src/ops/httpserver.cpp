@@ -13,8 +13,11 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <cstring>
 #include <deque>
+#include <exception>
+#include <optional>
 #include <sstream>
 
 namespace srtgw
@@ -50,6 +53,24 @@ std::string readHeaders(int fd)
         data.append(buf, buf + n);
     }
     return data;
+}
+
+// The largest request body; a configuration document has a few kilobytes.
+constexpr std::size_t kMaxBodyBytes = 1024 * 1024;
+
+// The Content-Length header (0 without one), or nothing when it is not a plain number or too large.
+std::optional<std::size_t> bodyLength(HttpRequest const& request)
+{
+    auto text = request.header("Content-Length");
+    text.erase(0, text.find_first_not_of(" \t"));
+    text.erase(text.find_last_not_of(" \t") + 1);
+    std::size_t length = 0;
+    auto const [end, error] = std::from_chars(text.data(), text.data() + text.size(), length);
+    if (!text.empty() && (error != std::errc{} || end != text.data() + text.size() || length > kMaxBodyBytes))
+    {
+        return std::nullopt;
+    }
+    return length;
 }
 
 // A UI client that falls this far behind is dropped; its page reconnects by itself.
@@ -359,7 +380,6 @@ void HttpServer::handle(int fd)
         request.query = target.substr(query + 1);
     }
     std::string line;
-    int contentLength = 0;
     while (std::getline(lines, line))
     {
         if (!line.empty() && line.back() == '\r')
@@ -378,12 +398,17 @@ void HttpServer::handle(int fd)
             value.erase(value.begin());
         }
         request.headers.emplace_back(name, value);
-        if (name == "Content-Length" || name == "content-length")
-        {
-            contentLength = std::stoi(value);
-        }
     }
-    while (static_cast<int>(body.size()) < contentLength)
+    auto const contentLength = bodyLength(request);
+    if (!contentLength)
+    {
+        std::string const text = "{\"error\":\"bad Content-Length or body above 1 MiB\"}";
+        sendAll(fd, "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " +
+                        std::to_string(text.size()) + "\r\nConnection: close\r\n\r\n" + text);
+        ::close(fd);
+        return;
+    }
+    while (body.size() < *contentLength)
     {
         char buf[4096];
         auto const n = ::recv(fd, buf, sizeof(buf), 0);
@@ -393,9 +418,9 @@ void HttpServer::handle(int fd)
         }
         body.append(buf, buf + n);
     }
-    if (contentLength > 0 && static_cast<int>(body.size()) > contentLength)
+    if (*contentLength > 0 && body.size() > *contentLength)
     {
-        body.resize(static_cast<std::size_t>(contentLength));
+        body.resize(*contentLength);
     }
     request.body = std::move(body);
 
@@ -426,7 +451,20 @@ void HttpServer::handle(int fd)
         return;
     }
 
-    HttpResponse response = handler_ ? handler_(request) : HttpResponse{404, "text/plain", "not found", {}};
+    HttpResponse response{404, "text/plain", "not found", {}};
+    try
+    {
+        if (handler_)
+        {
+            response = handler_(request);
+        }
+    }
+    catch (std::exception const& ex)
+    {
+        // This thread has nobody above it: an exception that leaves it ends the process.
+        log::error("http_request_failed", {{"path", request.path}, {"error", ex.what()}});
+        response = HttpResponse{500, "application/json; charset=utf-8", "{\"error\":\"internal error\"}", {}};
+    }
     std::ostringstream out;
     char const* reason = "OK";
     if (response.status == 400)

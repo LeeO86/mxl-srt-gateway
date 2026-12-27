@@ -8,6 +8,7 @@
 #include "media/slate.hpp"
 #include "media/v210.hpp"
 #include "nmos/ids.hpp"
+#include "ops/httpserver.hpp"
 #include "ops/metrics.hpp"
 #include "ops/widgets.hpp"
 #include "srt/access.hpp"
@@ -28,7 +29,11 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 using namespace srtgw;
@@ -1722,4 +1727,57 @@ TEST_CASE("the channel status names the video codec's hardware")
     CHECK(videoCodecHw("", "hevc_nvenc") == "nvenc");
     CHECK(videoCodecHw("", "libx264") == "none");
     CHECK(videoCodecHw("", "").empty());
+}
+
+TEST_CASE("a malformed HTTP request gets an answer and does not end the process")
+{
+    HttpServer server;
+    server.setHandler([](HttpRequest const& request) {
+        if (request.path == "/throws")
+        {
+            throw std::out_of_range("stoi");
+        }
+        return HttpResponse{200, "text/plain", "body=" + request.body, {}};
+    });
+    REQUIRE(server.start(0));
+    // Sends the request and returns the whole reply.
+    auto const ask = [&server](std::string const& path, std::string const& header, std::string const& body) {
+        int const fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(static_cast<uint16_t>(server.port()));
+        REQUIRE(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+        auto const text = "POST " + path + " HTTP/1.1\r\n" + header + "\r\n" + body;
+        ::send(fd, text.data(), text.size(), MSG_NOSIGNAL);
+        std::string reply;
+        char buf[1024];
+        for (ssize_t n = 0; (n = ::recv(fd, buf, sizeof(buf), 0)) > 0;)
+        {
+            reply.append(buf, static_cast<std::size_t>(n));
+        }
+        ::close(fd);
+        return reply;
+    };
+    for (std::string const value : {"abc", "-1", "+2", "5 x", "1e9", "0x2", "1048577", "4294967296", "99999999999999999999999"})
+    {
+        CHECK_MESSAGE(ask("/", "Content-Length: " + value + "\r\n", "").starts_with("HTTP/1.1 400 "), value);
+    }
+    CHECK(ask("/throws", "", "").starts_with("HTTP/1.1 500 "));
+    CHECK(ask("/", "Content-Length: 2\r\n", "{}more").ends_with("body={}"));
+    CHECK(ask("/", "CONTENT-LENGTH: 2 \r\n", "{}").ends_with("body={}"));
+    CHECK(ask("/", "Content-Length:\r\n", "").ends_with("body="));
+    CHECK(ask("/", "", "").ends_with("body="));
+}
+
+TEST_CASE("deeply nested JSON is refused and does not end the process")
+{
+    std::string error;
+    json::parse(std::string(1000000, '['), &error);
+    CHECK_FALSE(error.empty());
+    CHECK(json::parse("{\"a\":" + std::string(99, '[') + std::string(99, ']') + "}", &error).is<picojson::object>());
+    CHECK(error.empty());
+    // Brackets inside a string do not count.
+    CHECK(json::parse("[\"\\\"" + std::string(200, '[') + "\"]", &error).is<picojson::array>());
+    CHECK(error.empty());
 }
