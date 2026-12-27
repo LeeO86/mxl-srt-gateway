@@ -366,8 +366,9 @@ corporate firewall. Therefore:
 
 - Video and audio receivers per §4; readers read the grain `read_offset_grains`
   (default 2) before the output grain's time, or the newest one when the source
-  runs later (more on mirror domains), aligned via the MXL synchronisation group
-  for video and audio. An interlaced flow holds one field per grain at twice the
+  runs later (4 more when the video or the audio comes from a mirror domain), aligned
+  via the MXL synchronisation group for video and audio of one domain. The audio may
+  come from another domain, or without a video. An interlaced flow holds one field per grain at twice the
   declared rate; the offset counts frames. Audio is read at the same offset:
   the output grain's samples, `read_offset_grains` source frames earlier.
   Each encoded audio frame is stamped with the time of its first sample.
@@ -622,7 +623,8 @@ Grafana dashboard in `deploy/grafana/`.
      activation of the same flow, a deactivation (readers released) and activation
      with the writer restarted in between, and a channel restart open it fresh.
      A steady flow is not reopened in 10 s; a paused writer (flows kept)
-     costs exactly one stall reopen of video and audio.
+     costs exactly one stall reopen of video and audio. Audio from another
+     domain than the video, and audio without a video, are sent.
   9. Lip sync after a source restart (`tests/integration/avsync.sh`, marks
      measured by `mxl-srt-avsync-check` on the ingest's MXL output): the MXL
      writer behind an egress → SRT → ingest loop restarts, and an ffmpeg

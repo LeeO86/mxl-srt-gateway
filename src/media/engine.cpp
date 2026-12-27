@@ -2090,6 +2090,8 @@ void EgressPipeline::run()
     auto const slateFrame = renderSlate(config_.target.width, config_.target.height, config_.label, true);
     // Declared before the readers: a reader is released into its domain's instance.
     std::shared_ptr<MxlDomain> openDomain;
+    // The audio flow's domain: openDomain, or its own when the audio comes from another function.
+    std::shared_ptr<MxlDomain> openAudioDomain;
     MxlVideoReader videoReader;
     MxlAudioReader audioReader;
     // The activation the readers belong to (domain, flows, generations).
@@ -2469,17 +2471,20 @@ void EgressPipeline::run()
         auto const videoRoute = routes_(true);
         auto const audioRoute = routes_(false);
         // Video and audio are read this many source frames before the output grain's time.
-        int const offset = config_.egress.readOffsetGrains + (videoRoute.mirror ? 4 : 0);
+        bool const wantVideo = videoRoute.active && !videoRoute.flowId.empty();
+        bool const wantAudio = audioRoute.active && !audioRoute.flowId.empty();
+        int const offset = config_.egress.readOffsetGrains + (videoRoute.mirror || (wantAudio && audioRoute.mirror) ? 4 : 0);
         std::string state = "waiting";
         std::uint8_t const* picture = slateFrame.data();
         std::size_t pictureSize = slateFrame.size();
         VideoFormat source = config_.target;
         bool live = false;
-        bool const wantAudio = audioRoute.active && !audioRoute.flowId.empty();
-        std::string const routeKey = videoRoute.active && !videoRoute.flowId.empty()
-                                         ? videoRoute.domainId + "/" + videoRoute.flowId + "#" + std::to_string(videoRoute.generation) + " " +
-                                               (wantAudio ? audioRoute.flowId + "#" + std::to_string(audioRoute.generation) : std::string())
-                                         : std::string();
+        auto const keyOf = [](bool wanted, FlowRoute const& route) {
+            return wanted ? route.domainId + "/" + route.flowId + "#" + std::to_string(route.generation) + " " : std::string();
+        };
+        std::string const videoKey = keyOf(wantVideo, videoRoute);
+        std::string const audioKey = keyOf(wantAudio, audioRoute);
+        std::string const routeKey = videoKey.empty() && audioKey.empty() ? std::string() : videoKey + "|" + audioKey;
         if (routeKey != openRoute)
         {
             // A new activation (also of the same flow) or the first one: a fresh MXL instance and
@@ -2488,6 +2493,7 @@ void EgressPipeline::run()
             videoReader.close();
             audioReader.close();
             openDomain.reset();
+            openAudioDomain.reset();
             hold.reset();
             heldValid = false;
             openRoute = routeKey;
@@ -2541,23 +2547,27 @@ void EgressPipeline::run()
                     nextOpen = {};
                 }
             }
-            bool const needOpen = !videoReader.isOpen() || (wantAudio && !audioReader.isOpen());
+            bool const needOpen = (wantVideo && !videoReader.isOpen()) || (wantAudio && !audioReader.isOpen());
             if (needOpen && now >= nextOpen)
             {
                 // Missing flows are retried 5 times a second.
                 nextOpen = now + std::chrono::milliseconds(200);
-                if (!openDomain)
+                bool mirror = false;
+                if (wantVideo && !openDomain)
                 {
-                    bool mirror = false;
                     openDomain = domains_(videoRoute.domainId, &mirror);
                 }
+                if (wantAudio && !openAudioDomain)
+                {
+                    openAudioDomain = wantVideo && audioRoute.domainId == videoRoute.domainId ? openDomain : domains_(audioRoute.domainId, &mirror);
+                }
                 bool opened = false;
-                if (openDomain && !videoReader.isOpen() && videoReader.open(*openDomain, videoRoute.flowId))
+                if (wantVideo && openDomain && !videoReader.isOpen() && videoReader.open(*openDomain, videoRoute.flowId))
                 {
                     opened = true;
                     watch[0].reset(videoReader.head(), now);
                 }
-                if (openDomain && videoReader.isOpen() && wantAudio && !audioReader.isOpen() && audioReader.open(*openDomain, audioRoute.flowId))
+                if (wantAudio && openAudioDomain && !audioReader.isOpen() && audioReader.open(*openAudioDomain, audioRoute.flowId))
                 {
                     opened = true;
                     watch[1].reset(audioReader.head(), now);
@@ -2565,13 +2575,15 @@ void EgressPipeline::run()
                 if (opened)
                 {
                     sync.reset();
-                    if (audioReader.isOpen())
+                    // A synchronisation group is part of one MXL instance: flows of two domains are
+                    // waited for one after the other.
+                    if (videoReader.isOpen() && audioReader.isOpen() && openAudioDomain == openDomain)
                     {
                         sync = std::make_unique<MxlSync>(*openDomain);
                         sync->addVideo(videoReader);
                         sync->addAudio(audioReader);
                     }
-                    log::info("mxl_flow_open", {{"channel", config_.id}, {"reason", openReason}, {"video", videoRoute.flowId},
+                    log::info("mxl_flow_open", {{"channel", config_.id}, {"reason", openReason}, {"video", videoReader.isOpen() ? videoRoute.flowId : ""},
                                                    {"audio", audioReader.isOpen() ? audioRoute.flowId : ""}});
                 }
             }
@@ -2655,7 +2667,7 @@ void EgressPipeline::run()
                 }
             }
         }
-        if (!routeKey.empty())
+        if (wantVideo)
         {
             auto const choice = hold.decide(live, static_cast<std::int64_t>(tickNs));
             if (choice == EgressPicture::Repeat && (!heldValid || heldIndex != lastSource))

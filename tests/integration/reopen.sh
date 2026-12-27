@@ -2,7 +2,8 @@
 # An egress reads an MXL flow whose writer restarts: the writer deletes the flow on exit and
 # creates it again under the same id (new files). The egress must open the new flow within ~1 s
 # (video frames move again, audio is back) and keep no mapping of the deleted files. A new
-# activation of the same flow and a channel restart open the flow fresh.
+# activation of the same flow and a channel restart open the flow fresh. The audio may come from
+# another domain than the video, or without a video.
 # Usage: tests/integration/reopen.sh [gateway] [flow-writer]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -14,8 +15,9 @@ SRC_ID=5a5a5a5a-0000-4000-8000-000000000001
 VIDEO=5a5a5a5a-0000-4000-8000-0000000000aa
 AUDIO=5a5a5a5a-0000-4000-8000-0000000000bb
 WPID=""
+WPID2=""
 GW=""
-trap 'rc=$?; [ "$rc" = 0 ] || tail -n 40 "$WORK/gw.log" >&2 || true; kill $GW $WPID 2>/dev/null || true; rm -rf "$WORK"' EXIT
+trap 'rc=$?; [ "$rc" = 0 ] || tail -n 40 "$WORK/gw.log" >&2 || true; kill $GW $WPID $WPID2 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
 cat > "$WORK/config.json" <<EOF
 {
@@ -191,6 +193,19 @@ after="$(count '"event":"mxl_flow_open","channel":"tx1","reason":"activation"')"
 check_moving "restarted channel"
 check_no_deleted "restarted channel"
 check_audio "restarted channel"
+
+# Audio from another domain than the video (a mixer next to a vision mixer), then audio alone.
+"$WRITER" "$WORK/mxl/src2" 5a5a5a5a-0000-4000-8000-000000000002 "${VIDEO/%aa/ac}" 120 "${AUDIO/%bb/bc}" &
+WPID2=$!
+curl -fsS -X POST "$API/channels/tx1/route" -H 'content-type: application/json' \
+  -d "{\"video_domain\":\"$SRC_ID\",\"video_flow\":\"$VIDEO\",\"audio_domain\":\"5a5a5a5a-0000-4000-8000-000000000002\",\"audio_flow\":\"${AUDIO/%bb/bc}\"}" >/dev/null
+sleep 2
+check_moving "audio from another domain"
+check_audio "audio from another domain"
+curl -fsS -X POST "$API/channels/tx1/route" -H 'content-type: application/json' \
+  -d "{\"video_active\":false,\"video_flow\":\"$VIDEO\",\"audio_active\":true,\"audio_domain\":\"$SRC_ID\",\"audio_flow\":\"$AUDIO\"}" >/dev/null
+sleep 2
+check_audio "audio without video"
 
 kill -TERM "$GW" || true
 wait "$GW" || true

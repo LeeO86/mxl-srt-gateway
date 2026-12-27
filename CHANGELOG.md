@@ -9,6 +9,7 @@
   - a `null` for an object (`"channels": null`, `"srt": null`, also in the channel routes of the API) read an empty value and could crash. A `null` now counts as missing, everywhere.
 
   New unit tests: an export goes back in unchanged, with and without secrets.
+- **An egress sent silence when its audio came from another MXL domain than its video**, for example the picture of a vision mixer with the sound of an audio mixer. The audio flow was looked up in the video's domain and never opened; the channel still said `running` and no counter moved. The audio now has its own domain. It is also sent when the video receiver is off or its flow is missing (before: silence until the video was open). With the video or the audio from a mirror domain, both are read 4 grains later, so the lip sync stays. New checks in `tests/integration/reopen.sh`.
 
 ## 1.5.6
 
