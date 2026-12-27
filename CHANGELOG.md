@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixes
+
+- **`POST /api/v1/config/import` crashed the gateway when the document had a channel** (exit 139), so an export could not be imported again. The import read the channel list from a value that was already gone. Two more faults of the same import:
+  - an export without secrets was refused when a channel had `exposure=internet` ("requires a passphrase"), also on the instance it came from. A channel that exists now keeps its passphrases before the check, not after it.
+  - a `null` for an object (`"channels": null`, `"srt": null`, also in the channel routes of the API) read an empty value and could crash. A `null` now counts as missing, everywhere.
+
+  New unit tests: an export goes back in unchanged, with and without secrets.
+
 ## 1.5.6
 
 ### Fixes

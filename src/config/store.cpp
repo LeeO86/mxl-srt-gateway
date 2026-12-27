@@ -8,6 +8,23 @@
 
 namespace srtgw
 {
+namespace
+{
+// Puts `passphrase` into parent[key], an SRT endpoint, unless the endpoint has one.
+void keepPassphrase(picojson::value& parent, std::string const& key, std::string const& passphrase)
+{
+    if (!parent.is<picojson::object>() || !json::has(parent, key))
+    {
+        return;
+    }
+    auto& endpoint = parent.get<picojson::object>()[key];
+    if (endpoint.is<picojson::object>() && !json::has(endpoint, "passphrase"))
+    {
+        endpoint.get<picojson::object>()["passphrase"] = picojson::value(passphrase);
+    }
+}
+} // namespace
+
 ConfigStore::ConfigStore(LoadedConfig loaded)
     : loaded_(std::move(loaded))
 {
@@ -243,53 +260,34 @@ void ConfigStore::importJson(std::string const& text)
             globals[key] = json::fieldString(root, key, "");
         }
     }
+    std::lock_guard const lock{mutex_};
     if (json::has(root, "channels"))
     {
-        channels = json::field(root, "channels")->serialize();
+        auto sent = *json::field(root, "channels");
+        if (!sent.is<picojson::array>())
+        {
+            throw ConfigError("channels must be an array");
+        }
+        // An export without secrets leaves the passphrases out: a channel that exists keeps its own.
+        // Before the load, whose validation wants one for an internet exposure.
+        for (auto& item : sent.get<picojson::array>())
+        {
+            for (auto const& old : loaded_.config.channels)
+            {
+                if (item.is<picojson::object>() && old.id == json::fieldString(item, "id", ""))
+                {
+                    keepPassphrase(item, "srt", old.srt.passphrase);
+                    if (json::has(item, "backup"))
+                    {
+                        keepPassphrase(item.get<picojson::object>()["backup"], "endpoint", old.backup.endpoint.passphrase);
+                    }
+                }
+            }
+        }
+        channels = sent.serialize();
     }
     auto const filePath = loaded_.config.configFile;
-    std::lock_guard const lock{mutex_};
-    auto const previous = loaded_.config.channels;
     auto reloaded = loadFromSources(globals, channels, loaded_.env);
-    for (auto& channel : reloaded.config.channels)
-    {
-        bool passphraseSent = false;
-        bool backupPassphraseSent = false;
-        if (json::has(root, "channels") && json::field(root, "channels")->is<picojson::array>())
-        {
-            for (auto const& item : json::field(root, "channels")->get<picojson::array>())
-            {
-                if (json::fieldString(item, "id", "") != channel.id)
-                {
-                    continue;
-                }
-                if (json::has(item, "srt") && json::has(*json::field(item, "srt"), "passphrase"))
-                {
-                    passphraseSent = true;
-                }
-                if (json::has(item, "backup") && json::has(*json::field(item, "backup"), "endpoint") &&
-                    json::has(*json::field(*json::field(item, "backup"), "endpoint"), "passphrase"))
-                {
-                    backupPassphraseSent = true;
-                }
-            }
-        }
-        for (auto const& old : previous)
-        {
-            if (old.id != channel.id)
-            {
-                continue;
-            }
-            if (!passphraseSent)
-            {
-                channel.srt.passphrase = old.srt.passphrase;
-            }
-            if (!backupPassphraseSent)
-            {
-                channel.backup.endpoint.passphrase = old.backup.endpoint.passphrase;
-            }
-        }
-    }
     reloaded.config.configFile = filePath;
     reloaded.restartRequired = true;
     loaded_ = std::move(reloaded);

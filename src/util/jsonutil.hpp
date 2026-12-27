@@ -49,10 +49,10 @@ inline std::optional<picojson::value> field(picojson::value const& value, std::s
     return it->second;
 }
 
+// Like field(): a null counts as missing, so *field() is safe after has().
 inline bool has(picojson::value const& value, std::string const& key)
 {
-    auto const* obj = objectPtr(value);
-    return obj != nullptr && obj->find(key) != obj->end();
+    return field(value, key).has_value();
 }
 
 inline std::string asString(picojson::value const& value, std::string const& fallback = {})
