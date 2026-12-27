@@ -28,7 +28,6 @@ struct DomainRecord
 };
 
 std::vector<DomainRecord> scanDomains(std::string const& root);
-std::string resolveDomainPath(std::string const& root, std::string const& id);
 // GET /api/v1/domains: each domain's label and its flows (<id>.mxl-flow/flow_def.json) with
 // label, media type and format. `ownId` marks this process's output domain.
 std::string domainsJson(std::vector<DomainRecord> const& domains, std::string const& ownId);
@@ -98,7 +97,8 @@ private:
 class MxlAudioWriter
 {
 public:
-    MxlAudioWriter(MxlDomain& domain, std::string flowId, std::string label, std::string group, int channels);
+    // `rate` is the rate of the writes: one grain's samples at a time.
+    MxlAudioWriter(MxlDomain& domain, std::string flowId, std::string label, std::string group, int channels, Rate const& rate);
     ~MxlAudioWriter();
     bool write(std::uint64_t endIndex, float const* interleaved, int frames, int channels);
 

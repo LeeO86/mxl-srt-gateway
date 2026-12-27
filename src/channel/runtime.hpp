@@ -35,7 +35,7 @@ public:
 
 private:
     void supervise();
-    std::shared_ptr<MxlDomain> openInput(std::string const& domainId, bool* mirror);
+    std::shared_ptr<MxlDomain> openInput(std::string const& domainId, std::string const& flowId, bool* mirror);
     void launch(ChannelConfig const& channel);
     void loadRoutes();
     void saveRoutes() const;

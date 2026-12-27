@@ -62,7 +62,7 @@ int main(int argc, char** argv)
     {
         MxlDomain domain(domainDir, domainId, 1000000000, true);
         MxlVideoWriter video(domain, flowId, "test video", "test:Video", format);
-        MxlAudioWriter audio(domain, audioFlowId, "test audio", "test:Audio 1", 2);
+        MxlAudioWriter audio(domain, audioFlowId, "test audio", "test:Audio 1", 2, format.rate);
         auto const bars = renderBars(format.width, format.height);
         std::vector<std::uint8_t> dark(v210Size(format.width, format.height));
         std::vector<std::uint8_t> white(dark.size());

@@ -133,7 +133,7 @@ private:
 class EgressPipeline
 {
 public:
-    using DomainFn = std::function<std::shared_ptr<MxlDomain>(std::string const& domainId, bool* mirror)>;
+    using DomainFn = std::function<std::shared_ptr<MxlDomain>(std::string const& domainId, std::string const& flowId, bool* mirror)>;
     using RouteFn = std::function<FlowRoute(bool video)>;
 
     EgressPipeline(ChannelConfig config, std::string encoder, DomainFn domains, RouteFn routes);

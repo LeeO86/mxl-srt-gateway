@@ -1593,7 +1593,7 @@ void IngestPipeline::runClock()
             for (std::size_t i = 0; i < audioFlows_.size() && i < config_.audioOutputs.size(); ++i)
             {
                 audioWriters.push_back(std::make_unique<MxlAudioWriter>(*domain_, audioFlows_[i], config_.label + " audio " + std::to_string(i + 1),
-                    config_.label + ":Audio " + std::to_string(i + 1), config_.audioOutputs[i].channels));
+                    config_.label + ":Audio " + std::to_string(i + 1), config_.audioOutputs[i].channels, config_.target.rate));
             }
             flowsOpen_.store(true);
         }
@@ -2558,11 +2558,11 @@ void EgressPipeline::run()
                 bool mirror = false;
                 if (wantVideo && !openDomain)
                 {
-                    openDomain = domains_(videoRoute.domainId, &mirror);
+                    openDomain = domains_(videoRoute.domainId, videoRoute.flowId, &mirror);
                 }
                 if (wantAudio && !openAudioDomain)
                 {
-                    openAudioDomain = wantVideo && audioRoute.domainId == videoRoute.domainId ? openDomain : domains_(audioRoute.domainId, &mirror);
+                    openAudioDomain = wantVideo && audioRoute.domainId == videoRoute.domainId ? openDomain : domains_(audioRoute.domainId, audioRoute.flowId, &mirror);
                 }
                 bool opened = false;
                 if (wantVideo && openDomain && !videoReader.isOpen() && videoReader.open(*openDomain, videoRoute.flowId))

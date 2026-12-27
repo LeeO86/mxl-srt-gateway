@@ -255,7 +255,7 @@ void ChannelManager::launch(ChannelConfig const& channel)
         auto encoder = channel.encoder.empty() ? config.encoder : channel.encoder;
         auto configured = channel;
         configured.announceAddress = config.hostAddress;
-        slot.egress = std::make_unique<EgressPipeline>(configured, encoder, [this](std::string const& id, bool* mirror) { return openInput(id, mirror); },
+        slot.egress = std::make_unique<EgressPipeline>(configured, encoder, [this](std::string const& id, std::string const& flow, bool* mirror) { return openInput(id, flow, mirror); },
             [this, id = channel.id](bool video) { return route(id, video); });
     }
     IngestPipeline* ingest = nullptr;
@@ -277,7 +277,7 @@ void ChannelManager::launch(ChannelConfig const& channel)
     }
 }
 
-std::shared_ptr<MxlDomain> ChannelManager::openInput(std::string const& domainId, bool* mirror)
+std::shared_ptr<MxlDomain> ChannelManager::openInput(std::string const& domainId, std::string const& flowId, bool* mirror)
 {
     auto const config = store_.config();
     if (mirror != nullptr)
@@ -288,12 +288,18 @@ std::shared_ptr<MxlDomain> ChannelManager::openInput(std::string const& domainId
     {
         return nullptr;
     }
-    std::string path = domainId == config.mxlOutputDomainId ? config.mxlOutputDomainDir : resolveDomainPath(config.mxlDomainScanPath, domainId);
+    std::string path = domainId == config.mxlOutputDomainId ? config.mxlOutputDomainDir : std::string{};
     bool isMirror = false;
+    // A mirror has the id of its origin, so there can be two: the one that has the flow, and with
+    // the flow in both (or in none) the origin.
+    int best = -1;
     for (auto const& domain : scanDomains(config.mxlDomainScanPath))
     {
-        if (domain.id == domainId)
+        FlowFileId file;
+        int const rank = domain.id != domainId ? -1 : (flowFileId(domain.path, flowId, &file) ? 2 : 0) + (domain.mirror ? 0 : 1);
+        if (rank > best)
         {
+            best = rank;
             isMirror = domain.mirror;
             path = domain.path;
         }

@@ -25,6 +25,8 @@
   - an activation of a sender with `"auto"` cleared its active `mxl_flow_id`. "auto" now is the sender's own flow.
   - the IS-04 `subscription.active` of a sender was `false` while its IS-05 `master_enable` was `true`.
 - `mxl_srt_gateway_process_cpu_seconds` was always 0.
+- With two MXL domains of the same id below the root (a mirror has the id of its origin, for example after a source moved to another host), an egress took the one the directory listing had last, also when the flow was in the other. It now takes the domain that has the flow, and the origin if both have it.
+- The audio flows announced writes of up to 2000 samples; they now announce the real size, one grain (960 at 50p).
 - An older setting name in the environment (`SRTGW_PUBLIC_IP`, `SRTGW_HISTORY_DURATION_NS`) lost against the new name in the configuration file, which has both names once it was saved. So an instance kept the address of the host it was first saved on. The environment now always wins.
 - `SRT_PEER_URL_HOST` was missing in the saved file and in both exports, `NMOS_TAGS` in the `KEY=value` export. A value set in the UI was lost at the next start.
 - A full volume could leave a cut-off configuration file or `routes.json` behind. Both files are now written next to the old one, flushed and then renamed; the old file stays when that fails.

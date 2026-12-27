@@ -213,6 +213,20 @@ curl -fsS -X POST "$API/channels/tx1/route" -H 'content-type: application/json' 
 sleep 2
 check_audio "audio without video"
 
+# Domains with the source's id but without the flow (mirrors left over from a source on another
+# host): the egress takes the one that has the flow.
+for i in $(seq 1 8); do
+  mkdir "$WORK/mxl/left$i"
+  echo "{\"id\":\"$SRC_ID\",\"x-mxl-fabrics-agent\":{}}" > "$WORK/mxl/left$i/domain_def.json"
+done
+stop_writer
+mv "$WORK/mxl/src" "$WORK/src-before"
+start_writer
+route
+sleep 2
+check_moving "a domain id that is there more than once"
+check_audio "a domain id that is there more than once"
+
 kill -TERM "$GW" || true
 wait "$GW" || true
 echo "reopen ok"
