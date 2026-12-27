@@ -17,6 +17,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <set>
 
 #include "cpprest/host_utils.h"
 #include "nmos/capabilities.h"
@@ -265,14 +266,16 @@ void NmosNode::start()
                 nmos::experimental::node_implementation()
                     .on_parse_transport_file([](nmos::resource const&, nmos::resource const&, utility::string_t const&, utility::string_t const&,
                                                  slog::base_gate&) -> web::json::value { throw std::runtime_error("MXL does not use a transport file"); })
-                    .on_resolve_auto([this](nmos::resource const&, nmos::resource const&, web::json::value& params) {
+                    .on_resolve_auto([this](nmos::resource const& resource, nmos::resource const&, web::json::value& params) {
                         if (!params.is_array() || params.size() == 0)
                         {
                             return;
                         }
                         auto& leg = params.at(0);
                         nmos::details::resolve_auto(leg, U("mxl_domain_id"), [this] { return web::json::value::string(us(impl_->config.mxlOutputDomainId)); });
-                        nmos::details::resolve_auto(leg, U("mxl_flow_id"), [] { return web::json::value::null(); });
+                        // A sender's flow is the one the IS-04 sender names.
+                        nmos::details::resolve_auto(leg, U("mxl_flow_id"),
+                            [&] { return resource.type == nmos::types::sender ? resource.data.at(U("flow_id")) : web::json::value::null(); });
                     })
                     .on_set_transportfile([](nmos::resource const&, nmos::resource const&, web::json::value& transportFile) { transportFile = web::json::value::null(); })
                     .on_connection_activated([this](nmos::resource const&, nmos::resource const& connection) {
@@ -297,6 +300,11 @@ void NmosNode::start()
                                 flow = su(params.at(U("mxl_flow_id")).as_string());
                             }
                         }
+                        std::string sender;
+                        if (active.has_field(U("sender_id")) && active.at(U("sender_id")).is_string())
+                        {
+                            sender = su(active.at(U("sender_id")).as_string());
+                        }
                         auto const cfg = impl_->store.config();
                         auto const ids = impl_->channels.ids();
                         for (auto const& channel : cfg.channels)
@@ -309,6 +317,7 @@ void NmosNode::start()
                             route.active = enable;
                             route.domainId = domain;
                             route.flowId = flow;
+                            route.senderId = sender;
                             if (id == ids.videoReceiver(channel))
                             {
                                 impl_->channels.setRoute(channel.id, true, route);
@@ -338,42 +347,102 @@ void NmosNode::start()
                 applyPlatformTags(device, impl_->config.nmosTagsJson);
                 nmos::insert_resource(nodeModel.node_resources, std::move(device));
 
+                // The channel resources of the current sync; the others are removed after it.
+                std::set<nmos::id> wanted;
                 auto ensure = [&](nmos::resources& resources, nmos::resource&& resource) {
+                    wanted.insert(resource.id);
                     auto const found = nmos::find_resource(resources, resource.id);
                     if (found == resources.end())
                     {
                         nmos::insert_resource(resources, std::move(resource));
                         return;
                     }
-                    // The ids come from the channel id, so a renamed channel finds its resources here.
-                    // Carry the new label and group hint over, with a new version: the registry only
-                    // takes an update whose version is newer. Untouched when nothing changed.
-                    auto const changed = [&](utility::string_t const& field) {
-                        return resource.data.has_field(field) &&
-                               (!found->data.has_field(field) || found->data.at(field) != resource.data.at(field));
-                    };
-                    bool const labelChanged = changed(nmos::fields::label);
-                    bool const tagsChanged = changed(nmos::fields::tags);
-                    if (labelChanged || tagsChanged)
+                    // The ids come from the channel id, so a changed channel finds its resources here.
+                    // Carry what changed over (label, group hint, a sender's flow after a format
+                    // change), with a new version: the registry only takes an update whose version is
+                    // newer. Untouched when nothing changed. The subscription belongs to IS-05.
+                    std::vector<utility::string_t> changed;
+                    for (auto const& field : resource.data.as_object())
+                    {
+                        if (field.first != nmos::fields::version.key && field.first != nmos::fields::subscription.key &&
+                            (!found->data.has_field(field.first) || found->data.at(field.first) != field.second))
+                        {
+                            changed.push_back(field.first);
+                        }
+                    }
+                    if (!changed.empty())
                     {
                         nmos::modify_resource(resources, resource.id, [&](nmos::resource& existing) {
-                            if (labelChanged)
+                            for (auto const& field : changed)
                             {
-                                existing.data[nmos::fields::label] = resource.data.at(nmos::fields::label);
-                            }
-                            if (tagsChanged)
-                            {
-                                existing.data[nmos::fields::tags] = resource.data.at(nmos::fields::tags);
+                                existing.data[field] = resource.data.at(field);
                             }
                             existing.data[nmos::fields::version] = web::json::value::string(nmos::make_version());
                         });
                     }
+                };
+                // A sender's IS-05 resource: new, or moved to the flow written now (a format change is a
+                // new flow id).
+                auto ensureSenderConnection = [&](std::string const& senderId, std::string const& domainId, std::string const& flowId) {
+                    auto connection = nmos::make_connection_mxl_sender(us(senderId), us(domainId), us(flowId));
+                    auto const params = web::json::value_of({web::json::value_of({{U("mxl_domain_id"), us(domainId)}, {U("mxl_flow_id"), us(flowId)}})});
+                    auto const found = nmos::find_resource(nodeModel.connection_resources, us(senderId));
+                    if (found == nodeModel.connection_resources.end())
+                    {
+                        connection.data[U("active")][U("master_enable")] = web::json::value::boolean(true);
+                        connection.data[U("active")][U("transport_params")] = params;
+                        nmos::insert_resource(nodeModel.connection_resources, std::move(connection));
+                        return;
+                    }
+                    if (found->data.at(U("active")).at(U("transport_params")) != params)
+                    {
+                        nmos::modify_resource(nodeModel.connection_resources, us(senderId), [&](nmos::resource& existing) {
+                            existing.data[U("constraints")] = connection.data.at(U("constraints"));
+                            existing.data[U("staged")][U("transport_params")] = connection.data.at(U("staged")).at(U("transport_params"));
+                            existing.data[U("active")][U("transport_params")] = params;
+                        });
+                    }
+                };
+                // A receiver's IS-05 resource and its IS-04 subscription show the route the egress
+                // reads: also the one saved before a restart, and one set through the API. An IS-05
+                // activation has set both already.
+                auto ensureReceiverConnection = [&](std::string const& receiverId, FlowRoute const& route) {
+                    if (nmos::find_resource(nodeModel.connection_resources, us(receiverId)) == nodeModel.connection_resources.end())
+                    {
+                        auto connection = nmos::make_connection_mxl_receiver(us(receiverId), {});
+                        connection.data[U("active")][U("master_enable")] = web::json::value::boolean(false);
+                        nmos::insert_resource(nodeModel.connection_resources, std::move(connection));
+                    }
+                    if (!route.active && route.domainId.empty() && route.flowId.empty())
+                    {
+                        return;
+                    }
+                    auto const orNull = [](std::string const& id) { return id.empty() ? web::json::value::null() : web::json::value::string(us(id)); };
+                    auto const params = web::json::value_of({web::json::value_of({{U("mxl_domain_id"), orNull(route.domainId)}, {U("mxl_flow_id"), orNull(route.flowId)}})});
+                    auto const& active = nmos::find_resource(nodeModel.connection_resources, us(receiverId))->data.at(U("active"));
+                    if (active.at(U("master_enable")).as_bool() == route.active && active.at(U("sender_id")) == orNull(route.senderId) &&
+                        active.at(U("transport_params")) == params)
+                    {
+                        return;
+                    }
+                    nmos::modify_resource(nodeModel.connection_resources, us(receiverId), [&](nmos::resource& existing) {
+                        for (auto const endpoint : {U("staged"), U("active")})
+                        {
+                            existing.data[endpoint][U("master_enable")] = web::json::value::boolean(route.active);
+                            existing.data[endpoint][U("sender_id")] = orNull(route.senderId);
+                            existing.data[endpoint][U("transport_params")] = params;
+                        }
+                    });
+                    nmos::modify_resource(nodeModel.node_resources, us(receiverId), [&](nmos::resource& existing) {
+                        nmos::set_resource_subscription(existing, route.active, us(route.senderId), nmos::tai_now());
+                    });
                 };
                 auto sync = [&] {
                     auto const cfg = impl_->store.config();
                     auto const ids = impl_->channels.ids();
                     std::vector<nmos::id> senderIds;
                     std::vector<nmos::id> receiverIds;
+                    wanted.clear();
                     for (auto const& channel : cfg.channels)
                     {
                         if (channel.direction == "ingest")
@@ -395,12 +464,9 @@ void NmosNode::start()
                             auto sender = nmos::make_sender(us(ids.videoSender(channel)), us(ids.videoFlow(channel)), nmos::transports::mxl, us(ids.device), utility::string_t{}, std::vector<utility::string_t>{}, nodeModel.settings);
                             sender.data[U("label")] = web::json::value::string(us(channel.label + " video"));
                             tagGroup(sender, channel.label, "Video");
+                            sender.data[U("subscription")][U("active")] = web::json::value::boolean(true);
                             ensure(nodeModel.node_resources, std::move(sender));
-                            auto connection = nmos::make_connection_mxl_sender(us(ids.videoSender(channel)), us(cfg.mxlOutputDomainId), us(ids.videoFlow(channel)));
-                            connection.data[U("active")][U("master_enable")] = web::json::value::boolean(true);
-                            connection.data[U("active")][U("transport_params")][0][U("mxl_domain_id")] = web::json::value::string(us(cfg.mxlOutputDomainId));
-                            connection.data[U("active")][U("transport_params")][0][U("mxl_flow_id")] = web::json::value::string(us(ids.videoFlow(channel)));
-                            ensure(nodeModel.connection_resources, std::move(connection));
+                            ensureSenderConnection(ids.videoSender(channel), cfg.mxlOutputDomainId, ids.videoFlow(channel));
                             senderIds.push_back(us(ids.videoSender(channel)));
                             int audioIndex = 0;
                             for (auto const& output : channel.audioOutputs)
@@ -423,12 +489,9 @@ void NmosNode::start()
                                 auto audioSender = nmos::make_sender(us(ids.audioSender(channel, audioIndex)), us(ids.audioFlow(channel, audioIndex)), nmos::transports::mxl, us(ids.device), utility::string_t{}, std::vector<utility::string_t>{}, nodeModel.settings);
                                 audioSender.data[U("label")] = web::json::value::string(us(channel.label + " audio"));
                                 tagGroup(audioSender, channel.label, "Audio " + std::to_string(audioIndex + 1));
+                                audioSender.data[U("subscription")][U("active")] = web::json::value::boolean(true);
                                 ensure(nodeModel.node_resources, std::move(audioSender));
-                                auto audioConnection = nmos::make_connection_mxl_sender(us(ids.audioSender(channel, audioIndex)), us(cfg.mxlOutputDomainId), us(ids.audioFlow(channel, audioIndex)));
-                                audioConnection.data[U("active")][U("master_enable")] = web::json::value::boolean(true);
-                                audioConnection.data[U("active")][U("transport_params")][0][U("mxl_domain_id")] = web::json::value::string(us(cfg.mxlOutputDomainId));
-                                audioConnection.data[U("active")][U("transport_params")][0][U("mxl_flow_id")] = web::json::value::string(us(ids.audioFlow(channel, audioIndex)));
-                                ensure(nodeModel.connection_resources, std::move(audioConnection));
+                                ensureSenderConnection(ids.audioSender(channel, audioIndex), cfg.mxlOutputDomainId, ids.audioFlow(channel, audioIndex));
                                 senderIds.push_back(us(ids.audioSender(channel, audioIndex)));
                                 ++audioIndex;
                             }
@@ -445,13 +508,10 @@ void NmosNode::start()
                             audio.data[U("label")] = web::json::value::string(us(channel.label + " audio"));
                             tagGroup(audio, channel.label, "Audio");
                             ensure(nodeModel.node_resources, std::move(audio));
-                            for (auto const& receiverId : {ids.videoReceiver(channel), ids.audioReceiver(channel)})
-                            {
-                                auto connection = nmos::make_connection_mxl_receiver(us(receiverId), {});
-                                connection.data[U("active")][U("master_enable")] = web::json::value::boolean(false);
-                                ensure(nodeModel.connection_resources, std::move(connection));
-                                receiverIds.push_back(us(receiverId));
-                            }
+                            ensureReceiverConnection(ids.videoReceiver(channel), impl_->channels.route(channel.id, true));
+                            ensureReceiverConnection(ids.audioReceiver(channel), impl_->channels.route(channel.id, false));
+                            receiverIds.push_back(us(ids.videoReceiver(channel)));
+                            receiverIds.push_back(us(ids.audioReceiver(channel)));
                         }
                     }
                     auto senders = web::json::value::array();
@@ -475,6 +535,23 @@ void NmosNode::start()
                             resource.data[U("receivers")] = receivers;
                             resource.data[U("version")] = web::json::value::string(nmos::make_version());
                         });
+                    }
+                    // A deleted channel, a removed audio output, the flow before a format change.
+                    for (auto const& type : {nmos::types::sender, nmos::types::receiver, nmos::types::flow, nmos::types::source})
+                    {
+                        std::vector<nmos::id> gone;
+                        for (auto const& resource : nodeModel.node_resources)
+                        {
+                            if (resource.has_data() && resource.type == type && wanted.count(resource.id) == 0)
+                            {
+                                gone.push_back(resource.id);
+                            }
+                        }
+                        for (auto const& id : gone)
+                        {
+                            nmos::erase_resource(nodeModel.node_resources, id);
+                            nmos::erase_resource(nodeModel.connection_resources, id);
+                        }
                     }
                 };
                 sync();

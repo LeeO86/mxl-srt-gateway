@@ -85,6 +85,8 @@ struct FlowRoute
     std::string domainId;
     std::string flowId;
     bool mirror = false;
+    // The NMOS sender of the IS-05 activation; empty for a route set through the API.
+    std::string senderId;
     // Counts activations: a new one opens the flow again even with the same flow id.
     std::uint64_t generation = 0;
 };

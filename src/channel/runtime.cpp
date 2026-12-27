@@ -73,6 +73,7 @@ void ChannelManager::loadRoutes()
         route.domainId = json::fieldString(value, "domain_id", "");
         route.flowId = json::fieldString(value, "flow_id", "");
         route.mirror = json::fieldBool(value, "mirror", false);
+        route.senderId = json::fieldString(value, "sender_id", "");
         return route;
     };
     for (auto const& item : root.get<picojson::object>())
@@ -115,6 +116,7 @@ void ChannelManager::saveRoutes() const
         obj["domain_id"] = picojson::value(route.domainId);
         obj["flow_id"] = picojson::value(route.flowId);
         obj["mirror"] = picojson::value(route.mirror);
+        obj["sender_id"] = picojson::value(route.senderId);
         return picojson::value(obj);
     };
     for (auto const& item : ids)

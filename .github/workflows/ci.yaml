@@ -115,6 +115,9 @@ jobs:
       - name: NMOS labels follow a renamed channel
         run: tests/integration/nmos_rename.sh ./build/mxl-srt-gateway
 
+      - name: NMOS shows the real flows and routes
+        run: tests/integration/nmos_state.sh ./build/mxl-srt-gateway
+
       - name: Shutdown
         run: tests/integration/shutdown.sh ./build/mxl-srt-gateway
 

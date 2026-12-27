@@ -11,6 +11,12 @@
   New unit tests: an export goes back in unchanged, with and without secrets.
 - **An egress sent silence when its audio came from another MXL domain than its video**, for example the picture of a vision mixer with the sound of an audio mixer. The audio flow was looked up in the video's domain and never opened; the channel still said `running` and no counter moved. The audio now has its own domain. It is also sent when the video receiver is off or its flow is missing (before: silence until the video was open). With the video or the audio from a mirror domain, both are read 4 grains later, so the lip sync stays. New checks in `tests/integration/reopen.sh`.
 - **An egress kept sending the last picture as if it were live when its source stood still** (a paused writer, or one that was killed and left its files): the channel said `running`, no counter moved, and the picture stayed frozen until the writer was back. The newest grain of such a flow is still valid, so it was read again and again. After two source frames without a new grain the picture now counts as missing: it is repeated for `hold_ms`, then the slate is sent and the state is `no_signal`, as documented. New check in `tests/integration/reopen.sh`.
+- **NMOS showed old flow ids and old connections.** New test `tests/integration/nmos_state.sh`:
+  - after a change of the target format the sender kept its old flow id in IS-04 and IS-05 until a restart, so a controller connected receivers to a flow nobody writes. The sender, its flow and its IS-05 parameters now follow.
+  - the senders, flows, sources and receivers of a deleted channel stayed until a restart. They now go at once.
+  - after a restart an egress read its saved route, but its receivers said "not connected". They now show the route (`sender_id`, parameters, subscription), also one that was set through `POST /api/v1/channels/{id}/route`. `routes.json` has a new field `sender_id`.
+  - an activation of a sender with `"auto"` cleared its active `mxl_flow_id`. "auto" now is the sender's own flow.
+  - the IS-04 `subscription.active` of a sender was `false` while its IS-05 `master_enable` was `true`.
 
 ## 1.5.6
 
