@@ -27,6 +27,7 @@ set(SRTGW_CORE_SOURCES
     src/util/uuid.cpp
     src/util/logging.cpp
     src/util/net.cpp
+    src/util/file.cpp
     src/media/format.cpp
     src/media/adapt.cpp
     src/media/field_pair.cpp

@@ -1,9 +1,9 @@
 #include "config/store.hpp"
 
+#include "util/file.hpp"
 #include "util/jsonutil.hpp"
 
 #include <algorithm>
-#include <fstream>
 #include <sstream>
 
 namespace srtgw
@@ -55,19 +55,10 @@ void ConfigStore::persistUnlocked() const
         return;
     }
     auto const text = configToJson(loaded_, true);
-    auto const path = loaded_.config.configFile;
-    auto const temporary = path + ".tmp";
+    std::string error;
+    if (!replaceFile(loaded_.config.configFile, text + "\n", &error))
     {
-        std::ofstream out(temporary, std::ios::trunc);
-        if (!out)
-        {
-            throw ConfigError("cannot write " + temporary);
-        }
-        out << text << '\n';
-    }
-    if (std::rename(temporary.c_str(), path.c_str()) != 0)
-    {
-        throw ConfigError("cannot replace " + path);
+        throw ConfigError(error);
     }
 }
 
