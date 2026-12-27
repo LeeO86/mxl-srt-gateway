@@ -12,6 +12,7 @@
 #include "ops/widgets.hpp"
 #include "srt/access.hpp"
 #include "srt/url.hpp"
+#include "util/file.hpp"
 #include "util/jsonutil.hpp"
 #include "util/net.hpp"
 #include "util/uuid.hpp"
@@ -25,6 +26,10 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
+#include <sstream>
+
+#include <unistd.h>
 
 using namespace srtgw;
 
@@ -59,6 +64,47 @@ TEST_CASE("config environment overrides the file and defaults")
     CHECK(loaded.config.srtPortMin == 9000);
     CHECK(loaded.config.srtPortMax == 9099);
     CHECK(isUuid(loaded.config.mxlOutputDomainId));
+}
+
+TEST_CASE("an alias in the environment beats the file")
+{
+    // A saved file has both names.
+    std::map<std::string, std::string> const file = {{"NMOS_HOST_ADDRESS", "10.1.1.1"}, {"SRTGW_PUBLIC_IP", "10.1.1.1"},
+        {"MXL_HISTORY_DURATION_MS", "1000"}, {"SRTGW_HISTORY_DURATION_NS", "1000000000"}};
+    auto const loaded = loadFromSources(file, "", {{"SRTGW_PUBLIC_IP", "10.2.2.2"}, {"SRTGW_HISTORY_DURATION_NS", "200000000"}});
+    CHECK(loaded.config.hostAddress == "10.2.2.2");
+    CHECK(loaded.config.historyDurationNs == 200000000LL);
+    CHECK(loadFromSources(file, "", {}).config.hostAddress == "10.1.1.1");
+}
+
+TEST_CASE("the exports have every setting")
+{
+    auto const loaded = loadFromSources({}, "", {{"SRT_PEER_URL_HOST", "edge.example"}, {"NMOS_TAGS", R"({"a":["b"]})"}});
+    auto const env = configToEnv(loaded.config);
+    auto const file = json::parse(configToJson(loaded, true), nullptr);
+    for (auto const& key : globalKeys())
+    {
+        CHECK_MESSAGE(json::has(file, key), key);
+        // The one alias the environment export leaves out.
+        CHECK_MESSAGE((env.find(key + "=") != std::string::npos || key == "SRTGW_HISTORY_DURATION_NS"), key);
+    }
+}
+
+TEST_CASE("a file is replaced as a whole or not at all")
+{
+    auto const dir = std::filesystem::temp_directory_path() / ("srtgw-file-" + std::to_string(::getpid()));
+    std::filesystem::create_directories(dir);
+    auto const path = (dir / "config.json").string();
+    std::string error;
+    CHECK(replaceFile(path, "old", &error));
+    CHECK(std::filesystem::file_size(path) == 3);
+    // /dev/full takes no byte, like a full volume.
+    std::filesystem::create_symlink("/dev/full", path + ".tmp");
+    CHECK_FALSE(replaceFile(path, "new text", &error));
+    CHECK(error.find("No space left") != std::string::npos);
+    CHECK(std::filesystem::file_size(path) == 3);
+    std::filesystem::remove(path);
+    std::filesystem::remove(dir);
 }
 
 TEST_CASE("platform settings keep aliases and reject bad announce addresses")
@@ -1615,6 +1661,8 @@ TEST_CASE("metrics render the channel set")
     channel.audioUnderrunSamples = 960;
     channel.audioHoldMs = 372.5;
     metrics.channels.push_back(channel);
+    channel.id = "in2";
+    metrics.channels.push_back(channel);
     auto const text = renderMetrics(metrics);
     CHECK(text.find("mxl_srt_gateway_channel_state{channel=\"in1\"} 4") != std::string::npos);
     CHECK(text.find("mxl_srt_gateway_framesync_repeats_total{channel=\"in1\"} 2") != std::string::npos);
@@ -1631,6 +1679,23 @@ TEST_CASE("metrics render the channel set")
     CHECK(text.find("mxl_srt_gateway_srt_connect_failures_total{channel=\"in1\"} 5") != std::string::npos);
     CHECK(text.find("mxl_srt_gateway_ingest_audio_underrun_samples_total{channel=\"in1\"} 960") != std::string::npos);
     CHECK(text.find("mxl_srt_gateway_audio_hold_ms{channel=\"in1\"} 372.5") != std::string::npos);
+    // Every metric has one TYPE line and its samples follow it in one group.
+    std::set<std::string> families;
+    std::string family;
+    std::istringstream lines(text);
+    for (std::string line; std::getline(lines, line);)
+    {
+        if (line.starts_with("# TYPE "))
+        {
+            family = line.substr(7, line.find(' ', 7) - 7);
+            CHECK_MESSAGE(families.insert(family).second, family);
+        }
+        else if (!line.starts_with("#"))
+        {
+            CHECK_MESSAGE(line.starts_with(family), line);
+        }
+    }
+    CHECK(text.find("mxl_srt_gateway_build_info{version=\"") != std::string::npos);
     // No GPU gauges: reading them ran nvidia-smi (1.4.2).
     CHECK(text.find("nvdec_sessions") == std::string::npos);
     CHECK(text.find("nvenc_sessions") == std::string::npos);

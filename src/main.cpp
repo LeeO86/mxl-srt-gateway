@@ -6,6 +6,7 @@
 #include "srt/socket.hpp"
 #include "ops/httpserver.hpp"
 #include "util/logging.hpp"
+#include "util/net.hpp"
 #include "version.hpp"
 
 #include <atomic>
@@ -71,6 +72,10 @@ int main()
         loaded.config.configFile = configPath;
         log::setLevel(loaded.config.logLevel);
         log::info("starting", {{"version", kVersion}, {"mxl", kMxlRef}, {"web_port", std::to_string(loaded.config.webPort)}});
+        if (!taiOffsetValid())
+        {
+            log::error("tai_offset_wrong", {{"detail", "CLOCK_TAI is not 37 s ahead of UTC on this host; the timing does not match other hosts"}});
+        }
         ConfigStore store(std::move(loaded));
         ChannelManager channels(store);
         channels.start();
@@ -86,7 +91,8 @@ int main()
             channels.stop();
             return 75;
         }
-        Api api(store, channels, [&nmos] { return nmos.summary(); }, [&nmos] { return nmos.registered(); });
+        Api api(store, channels, [&nmos] { return nmos.summary(); }, [&nmos] { return nmos.registered(); },
+            [&nmos] { return nmos.registeredOnce(); });
 #if defined(SRTGW_HAS_UI)
         api.setIndex(std::string(webui::indexHtml()));
 #endif

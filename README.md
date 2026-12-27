@@ -50,6 +50,7 @@ tests/integration/avsync.sh ./build/mxl-srt-gateway
 tests/integration/egress_gaps.sh ./build/mxl-srt-gateway
 tests/integration/hevc_fields.sh ./build/mxl-srt-gateway
 tests/integration/nmos_state.sh ./build/mxl-srt-gateway
+tests/integration/readiness.sh ./build/mxl-srt-gateway
 tests/integration/ui_slow_client.sh ./build/mxl-srt-gateway
 ```
 
@@ -111,8 +112,17 @@ the secret; they are never logged and are omitted from the API unless
 | `LOG_LEVEL` | `info` | |
 | `SRTGW_CONFIG_FILE` | unset | JSON file of the settings above plus `channels` |
 
-`/readyz` is 200 only when channels are up and, if `NMOS_REGISTRY_ADDRESS` is
-set, the Query API lists this node. `/livez` is 200 while the process is up.
+A change of any setting but `LOG_LEVEL` needs a restart (`restart_required` in
+`GET /config`); channel changes apply at once. The environment beats the file,
+also when it uses the older name of a setting.
+
+`/readyz` is 200 once the output flows of the ingest channels exist and, if
+`NMOS_REGISTRY_ADDRESS` is set, the Query API has listed this node once since the
+start; before that it is 503 with a `reason`. It does not wait for SRT peers or
+input flows, and a registry that is lost later does not change the code: the body
+has `nmos_registered` (false without a registry) and `timing_trusted` (false when
+the host's `CLOCK_TAI` is not 37 s ahead of UTC; also an error `tai_offset_wrong`
+in the log at the start). `/livez` is 200 while the process is up.
 `/metrics` is Prometheus text with the `mxl_srt_gateway_` prefix: per channel
 state, SRT statistics, frames, frame sync, audio, decode and encode rates,
 `codec_delay_ms`, `encode_latency_seconds`, `codec_info`, `failover_active`,
@@ -121,7 +131,9 @@ state, SRT statistics, frames, frame sync, audio, decode and encode rates,
 `egress_repeated_frames_total`, `egress_slate_frames_total`,
 `egress_audio_silent_grains_total`, `ingest_audio_underrun_samples_total`,
 `audio_hold_ms`, `srt_connect_failures_total` (failed connect
-attempts of a caller or rendezvous channel's main link); per process `process_resident_bytes`. It has no GPU gauges (1.4.2): the node's
+attempts of a caller or rendezvous channel's main link); per process `build_info`
+(labels `version`, `mxl`), `nmos_registered`, `timing_trusted`,
+`process_resident_bytes`, `process_cpu_seconds`. It has no GPU gauges (1.4.2): the node's
 DCGM exporter has GPU memory and NVENC/NVDEC load. Whether a channel's video
 runs on NVDEC or NVENC is its status's `video_codec_hw` (`nvdec`, `nvenc`,
 `none`) and the `codec_opened` log line of each decoder or encoder open, with

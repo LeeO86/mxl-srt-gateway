@@ -1595,6 +1595,7 @@ void IngestPipeline::runClock()
                 audioWriters.push_back(std::make_unique<MxlAudioWriter>(*domain_, audioFlows_[i], config_.label + " audio " + std::to_string(i + 1),
                     config_.label + ":Audio " + std::to_string(i + 1), config_.audioOutputs[i].channels));
             }
+            flowsOpen_.store(true);
         }
     }
     catch (std::exception const& ex)

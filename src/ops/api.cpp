@@ -4,6 +4,7 @@
 #include "srt/url.hpp"
 #include "util/jsonutil.hpp"
 #include "util/logging.hpp"
+#include "util/net.hpp"
 #include "version.hpp"
 
 #include <sstream>
@@ -37,11 +38,13 @@ std::vector<std::string> parts(std::string const& path)
 }
 } // namespace
 
-Api::Api(ConfigStore& store, ChannelManager& channels, std::function<std::string()> nmosSummary, std::function<bool()> nmosRegistered)
+Api::Api(ConfigStore& store, ChannelManager& channels, std::function<std::string()> nmosSummary, std::function<bool()> nmosRegistered,
+    std::function<bool()> nmosRegisteredOnce)
     : store_(store)
     , channels_(channels)
     , nmosSummary_(std::move(nmosSummary))
     , nmosRegistered_(std::move(nmosRegistered))
+    , nmosRegisteredOnce_(std::move(nmosRegisteredOnce))
 {
     indexHtml_ = "<!doctype html><meta charset=utf-8><title>mxl-srt-gateway</title><body style=\"font-family:sans-serif;background:#111;color:#eee\"><h1>mxl-srt-gateway</h1><p>API is at <a href=\"/api/v1/status\">/api/v1/status</a>.</p></body>";
 }
@@ -72,14 +75,19 @@ HttpResponse Api::handle(HttpRequest const& request) const
         }
         if (request.path == "/readyz")
         {
+            // A registry lost later does not take the web access away: once registered is enough.
             bool const channelsReady = channels_.ready();
-            bool const registryRequired = !store_.config().nmosRegistryAddress.empty();
-            bool const registered = !registryRequired || (nmosRegistered_ && nmosRegistered_());
-            if (!channelsReady || !registered)
+            bool const registeredOnce = nmosRegisteredOnce_();
+            bool const registered = nmosRegistered_();
+            auto const flag = [](bool value) { return value ? "true" : "false"; };
+            std::string body = std::string("{\"ready\":") + flag(channelsReady && registeredOnce) + ",\"channels\":" + flag(channelsReady) +
+                               ",\"registered\":" + flag(registered || store_.config().nmosRegistryAddress.empty()) +
+                               ",\"nmos_registered\":" + flag(registered) + ",\"timing_trusted\":" + flag(taiOffsetValid());
+            if (!channelsReady || !registeredOnce)
             {
-                return text(503, std::string("{\"ready\":false,\"channels\":") + (channelsReady ? "true" : "false") + ",\"registered\":" + (registered ? "true" : "false") + "}\n");
+                body += std::string(",\"reason\":\"") + (channelsReady ? "not registered with the NMOS registry yet" : "output flows not created yet") + "\"";
             }
-            return text(200, "{\"ready\":true,\"registered\":true}\n");
+            return text(channelsReady && registeredOnce ? 200 : 503, body + "}\n");
         }
         if (request.path == "/statusz")
         {
@@ -87,7 +95,10 @@ HttpResponse Api::handle(HttpRequest const& request) const
         }
         if (request.path == "/metrics")
         {
-            return text(200, renderMetrics(channels_.metrics()), "text/plain; version=0.0.4");
+            auto metrics = channels_.metrics();
+            metrics.nmosRegistered = nmosRegistered_();
+            metrics.timingTrusted = taiOffsetValid();
+            return text(200, renderMetrics(metrics), "text/plain; version=0.0.4");
         }
         auto const path = parts(request.path);
         if (path.size() >= 2 && path[0] == "api" && path[1] == "v1")

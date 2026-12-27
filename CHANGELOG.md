@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changes
+
+- **`/readyz` stays 200 when the NMOS registry is lost later.** Before, one registry failure made every gateway "not ready" and took its web access away. It is 200 once the output flows of the ingest channels exist and the node was registered once since the start; before that 503 with a `reason`. The body has the new field `nmos_registered`. The registry is asked once a second in the background, so `/readyz` answers at once. New test `tests/integration/readiness.sh`.
+- The start checks that the host's `CLOCK_TAI` is 37 s ahead of UTC and logs an error (`tai_offset_wrong`) if not. `timing_trusted` in `/readyz` says the same. The gateway starts anyway.
+- New metrics `mxl_srt_gateway_nmos_registered`, `mxl_srt_gateway_timing_trusted` and `mxl_srt_gateway_build_info` (labels `version`, `mxl`). Every metric now has its `# TYPE` line; names and labels are unchanged.
+
 ### Fixes
 
 - **`POST /api/v1/config/import` crashed the gateway when the document had a channel** (exit 139), so an export could not be imported again. The import read the channel list from a value that was already gone. Two more faults of the same import:
@@ -17,6 +23,10 @@
   - after a restart an egress read its saved route, but its receivers said "not connected". They now show the route (`sender_id`, parameters, subscription), also one that was set through `POST /api/v1/channels/{id}/route`. `routes.json` has a new field `sender_id`.
   - an activation of a sender with `"auto"` cleared its active `mxl_flow_id`. "auto" now is the sender's own flow.
   - the IS-04 `subscription.active` of a sender was `false` while its IS-05 `master_enable` was `true`.
+- `mxl_srt_gateway_process_cpu_seconds` was always 0.
+- An older setting name in the environment (`SRTGW_PUBLIC_IP`, `SRTGW_HISTORY_DURATION_NS`) lost against the new name in the configuration file, which has both names once it was saved. So an instance kept the address of the host it was first saved on. The environment now always wins.
+- `SRT_PEER_URL_HOST` was missing in the saved file and in both exports, `NMOS_TAGS` in the `KEY=value` export. A value set in the UI was lost at the next start.
+- A full volume could leave a cut-off configuration file or `routes.json` behind. Both files are now written next to the old one, flushed and then renamed; the old file stays when that fails.
 
 ## 1.5.6
 

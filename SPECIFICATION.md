@@ -516,7 +516,7 @@ the writer finding it and locking it would delete it under the writer.
 | `DECODER` / `ENCODER` | `auto` | `auto`, `nvdec`/`nvenc`, `cpu` |
 | `SRT_PORT_RANGE` | `9000-9099` | allowed listener ports |
 | `NMOS_REGISTRY_ADDRESS` / `NMOS_REGISTRY_PORT` | empty / 3210 | Registration API |
-| `NMOS_QUERY_ADDRESS` / `NMOS_QUERY_PORT` | registry address / registry port + 1 | Query API. `/readyz` requires the node to be listed there when a registry is set |
+| `NMOS_QUERY_ADDRESS` / `NMOS_QUERY_PORT` | registry address / registry port + 1 | Query API. `/readyz` requires that the node was listed there once since the start when a registry is set |
 | `NMOS_DNS_SD` | false | off disables browse and mDNS advertisement |
 | `NMOS_PORT` | 3272 | Node API. WebSocket is this port + 1 |
 | `NMOS_SEED` | `HOST_ID-srtgw` | UUIDv5 for node, device, flows, senders, receivers, domain id |

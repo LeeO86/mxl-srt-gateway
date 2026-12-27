@@ -22,6 +22,7 @@ public:
 
     void start();
     void stop();
+    // True once the channels run and every ingest has its output flows; stays true until stop().
     [[nodiscard]] bool ready() const;
     [[nodiscard]] std::string statusJson() const;
     [[nodiscard]] std::string channelJson(std::string const& id, bool found) const;
@@ -44,6 +45,7 @@ private:
     NmosIds ids_;
     std::atomic<bool> stop_{true};
     std::atomic<bool> ready_{false};
+    mutable std::atomic<bool> flowsSeen_{false};
     std::thread supervisor_;
     mutable std::mutex mu_;
     struct Slot

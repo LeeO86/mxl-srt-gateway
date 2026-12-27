@@ -2,11 +2,13 @@
 
 #include "nmos/ids.hpp"
 #include "srt/url.hpp"
+#include "util/file.hpp"
 #include "util/jsonutil.hpp"
 #include "util/logging.hpp"
 #include "util/net.hpp"
 
 #include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -26,6 +28,13 @@ double readRss()
     double pages = 0;
     in >> pages >> pages;
     return pages * 4096.0;
+}
+
+double readCpuSeconds()
+{
+    timespec ts{};
+    ::clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) / 1e9;
 }
 } // namespace
 
@@ -133,13 +142,11 @@ void ChannelManager::saveRoutes() const
         root[item.first] = picojson::value(channel);
     }
     auto const path = dir + "/routes.json";
-    std::ofstream out(path, std::ios::trunc);
-    if (!out)
+    std::string error;
+    if (!replaceFile(path, picojson::value(root).serialize() + "\n", &error))
     {
-        log::warn("routes_not_saved", {{"path", path}});
-        return;
+        log::warn("routes_not_saved", {{"path", path}, {"error", error}});
     }
-    out << picojson::value(root).serialize() << '\n';
 }
 
 void ChannelManager::start()
@@ -211,6 +218,18 @@ void ChannelManager::stopSlot(Slot& slot)
 
 bool ChannelManager::ready() const
 {
+    if (ready_.load() && !flowsSeen_.load())
+    {
+        std::lock_guard const lock{mu_};
+        for (auto const& slot : slots_)
+        {
+            if (slot.second.ingest && !slot.second.ingest->flowsOpen())
+            {
+                return false;
+            }
+        }
+        flowsSeen_.store(true);
+    }
     return ready_.load();
 }
 
@@ -539,6 +558,7 @@ ProcessMetrics ChannelManager::metrics() const
 {
     ProcessMetrics metrics;
     metrics.residentBytes = readRss();
+    metrics.cpuSeconds = readCpuSeconds();
     std::lock_guard const lock{mu_};
     for (auto const& slot : slots_)
     {

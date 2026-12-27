@@ -102,6 +102,8 @@ public:
     // every channel first, so they end in parallel.
     void requestStop();
     [[nodiscard]] PipelineStatus status() const;
+    // The output flows exist.
+    [[nodiscard]] bool flowsOpen() const { return flowsOpen_.load(); }
 
 private:
     void runIo();
@@ -116,6 +118,7 @@ private:
     std::vector<std::string> audioFlows_;
     std::string decoderPref_;
     std::atomic<bool> stop_{false};
+    std::atomic<bool> flowsOpen_{false};
     mutable std::mutex statusMu_;
     PipelineStatus status_;
     std::mutex mediaMu_;

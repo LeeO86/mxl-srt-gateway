@@ -118,6 +118,9 @@ jobs:
       - name: NMOS shows the real flows and routes
         run: tests/integration/nmos_state.sh ./build/mxl-srt-gateway
 
+      - name: Readiness and a lost registry
+        run: tests/integration/readiness.sh ./build/mxl-srt-gateway
+
       - name: Shutdown
         run: tests/integration/shutdown.sh ./build/mxl-srt-gateway
 

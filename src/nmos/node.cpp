@@ -55,6 +55,8 @@ struct NmosNode::Impl
     ChannelManager& channels;
     NmosIds ids;
     std::atomic<bool> running{false};
+    std::atomic<bool> registered{false};
+    std::atomic<bool> registeredOnce{false};
     std::mutex mu;
     std::string error;
 #if SRTGW_WITH_NMOS
@@ -88,17 +90,12 @@ bool NmosNode::running() const
 
 bool NmosNode::registered() const
 {
-    auto const config = impl_->config;
-    if (config.nmosRegistryAddress.empty())
-    {
-        return true;
-    }
-#if !SRTGW_WITH_NMOS
-    return false;
-#else
-    auto const path = "/x-nmos/query/v1.3/nodes/" + impl_->ids.node;
-    return httpGetStatus(config.nmosQueryAddress, config.nmosQueryPort, path, 800) == 200;
-#endif
+    return impl_->registered.load();
+}
+
+bool NmosNode::registeredOnce() const
+{
+    return impl_->config.nmosRegistryAddress.empty() || impl_->registeredOnce.load();
 }
 
 std::string NmosNode::summary() const
@@ -573,8 +570,23 @@ void NmosNode::start()
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
-            while (impl_->running.load())
+            auto const nodePath = "/x-nmos/query/v1.3/nodes/" + impl_->ids.node;
+            for (int turn = 0; impl_->running.load(); ++turn)
             {
+                if (turn % 5 == 0 && !impl_->config.nmosRegistryAddress.empty())
+                {
+                    bool const now = httpGetStatus(impl_->config.nmosQueryAddress, impl_->config.nmosQueryPort, nodePath, 800) == 200;
+                    if (now != impl_->registered.load())
+                    {
+                        auto const query = impl_->config.nmosQueryAddress + ":" + std::to_string(impl_->config.nmosQueryPort);
+                        now ? log::info("nmos_registered", {{"query", query}}) : log::warn("nmos_registration_lost", {{"query", query}});
+                        impl_->registered.store(now);
+                    }
+                    if (now)
+                    {
+                        impl_->registeredOnce.store(true);
+                    }
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
             }
             if (!impl_->config.nmosRegistryAddress.empty())
