@@ -60,7 +60,7 @@ Class: **gateway** (SRT to and from MXL), permanent or per production.
 | MF-MXL-9 | gap | configurable, but the default is 1 s (the egress repeats a frame from the source's ring; the own default is older than the contract), and the name differs (MF-CFG-6) |
 | MF-MXL-10 | met | README, "Flows and labels" |
 | MF-MXL-11 | met | one grain (`MxlAudioWriter`), video 1 |
-| MF-MXL-12 | met | `tests/integration/reopen.sh`, plus the lab table of the pull request that added this file |
+| MF-MXL-12 | met | `tests/integration/reopen.sh` (also two directories with one domain id and dead files, in both directions, and copied flow files), plus the lab table of the pull request that added this file |
 | MF-MXL-13 | met | `egress_repeated_frames_total`, `egress_slate_frames_total`, `egress_audio_silent_grains_total`; `tests/integration/egress_gaps.sh` |
 | MF-MXL-14 | met | `egress.read_offset_grains`; 4 grains more for a mirror |
 | MF-MXL-15 | met | commit 218ddaa, `docker/Dockerfile` |
@@ -127,7 +127,7 @@ Class: **gateway** (SRT to and from MXL), permanent or per production.
 | Id | Status | Evidence |
 | --- | --- | --- |
 | MF-HLT-1 | gap | 200 while the process answers; it does not look at the media threads. It does not depend on anything external |
-| MF-HLT-2 | met | `tests/integration/readiness.sh` |
+| MF-HLT-2 | met | `tests/integration/readiness.sh`. "Registered" is what the Query API says: after an unclean stop, the old entry of the same node counts until the registry drops it |
 | MF-HLT-3 | met | `readiness.sh` runs without an SRT peer |
 | MF-HLT-4 | met | both only read values in memory; `tests/integration/ui_slow_client.sh` |
 | MF-HLT-5 | met | the web server starts after the channels; there is no long start |
@@ -153,7 +153,7 @@ Class: **gateway** (SRT to and from MXL), permanent or per production.
 | MF-STA-3 | met | the configuration file and `routes.json`; README, "Run" |
 | MF-STA-4 | met | both are read at the start |
 | MF-STA-5 | met | `replaceFile`: write, fsync, rename |
-| MF-STA-6 | met | the environment wins. The configuration file also has copies of all settings, with address and paths (SHOULD NOT) |
+| MF-STA-6 | met | the environment wins, and an address that was found on the host is not saved. The configuration file also has copies of all settings, with paths and an address that was set (SHOULD NOT) |
 | MF-STA-7 | met | unknown fields are ignored, missing ones get the default. No format version (SHOULD) |
 | MF-STA-8 | n/a | no library, no uploads |
 | MF-STA-9 | n/a | no library, no uploads |

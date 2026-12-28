@@ -84,7 +84,6 @@ struct FlowRoute
     bool active = false;
     std::string domainId;
     std::string flowId;
-    bool mirror = false;
     // The NMOS sender of the IS-05 activation; empty for a route set through the API.
     std::string senderId;
     // Counts activations: a new one opens the flow again even with the same flow id.
@@ -133,7 +132,9 @@ private:
 class EgressPipeline
 {
 public:
-    using DomainFn = std::function<std::shared_ptr<MxlDomain>(std::string const& domainId, std::string const& flowId, bool* mirror)>;
+    // Opens the domain that holds the flow. With `current` (a domain path): another directory with
+    // the same domain id where the flow is written now, or null.
+    using DomainFn = std::function<std::shared_ptr<MxlDomain>(std::string const& domainId, std::string const& flowId, std::string const& current, bool* mirror)>;
     using RouteFn = std::function<FlowRoute(bool video)>;
 
     EgressPipeline(ChannelConfig config, std::string encoder, DomainFn domains, RouteFn routes);

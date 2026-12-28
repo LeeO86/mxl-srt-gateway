@@ -770,12 +770,13 @@ void readConfigFile(std::string const& path, std::map<std::string, std::string>*
     std::ifstream in(path);
     if (!in)
     {
-        // An empty state directory (a new instance, or a store that was not restored) is no error:
-        // the first change saves the file.
+        // A new instance has an empty state directory: the first change saves the file. Without the
+        // directory (a wrong path, a volume that is not mounted) nothing could be saved.
         std::error_code ec;
-        if (!std::filesystem::exists(path, ec) && !ec)
+        auto const dir = std::filesystem::absolute(path, ec).parent_path();
+        if (!ec && !std::filesystem::exists(path, ec) && !ec && std::filesystem::is_directory(dir, ec))
         {
-            log::warn("config_file_missing", {{"path", path}, {"detail", "starting with the environment and the defaults"}});
+            log::error("config_file_missing", {{"path", path}, {"detail", "starting without channels, with the environment and the defaults"}});
             return;
         }
         throw ConfigError("cannot read config file " + path);
@@ -1131,6 +1132,9 @@ std::string infoJson(Config const& config)
     obj["label"] = picojson::value(config.nmosLabel.empty() ? config.hostId : config.nmosLabel);
     obj["host_address"] = picojson::value(config.hostAddress);
     obj["config_file"] = picojson::value(config.configFile);
+    // Started without it, and nothing saved since.
+    std::error_code ec;
+    obj["config_file_missing"] = picojson::value(!config.configFile.empty() && !std::filesystem::exists(config.configFile, ec));
     return picojson::value(obj).serialize();
 }
 } // namespace srtgw

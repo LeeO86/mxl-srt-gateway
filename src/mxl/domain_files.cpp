@@ -94,6 +94,15 @@ bool removeOwnDomain(std::string const& path, std::string const& id)
         }
     }
     std::error_code ec;
+    for (auto const& entry : std::filesystem::directory_iterator(path, ec))
+    {
+        // The output directory is set to the root of all domains, or another one was put into it.
+        if (std::filesystem::exists(entry.path() / "domain_def.json", ec))
+        {
+            log::error("mxl_domain_cleanup_refused", {{"path", path}, {"other_domain", entry.path().string()}});
+            return false;
+        }
+    }
     std::filesystem::remove_all(path, ec);
     if (ec)
     {
