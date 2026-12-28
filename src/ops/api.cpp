@@ -305,7 +305,23 @@ HttpResponse Api::handle(HttpRequest const& request) const
                 }
                 if (path.size() == 5 && path[4] == "route" && request.method == "POST")
                 {
-                    auto const body = json::parse(request.body, nullptr);
+                    std::string error;
+                    auto const body = json::parse(request.body, &error);
+                    bool valid = error.empty() && body.is<picojson::object>();
+                    for (char const* key : {"video_active", "audio_active"})
+                    {
+                        auto const value = json::field(body, key);
+                        valid = valid && (!value || value->is<bool>());
+                    }
+                    for (char const* key : {"video_domain", "video_flow", "audio_domain", "audio_flow"})
+                    {
+                        auto const value = json::field(body, key);
+                        valid = valid && (!value || value->is<std::string>());
+                    }
+                    if (!valid)
+                    {
+                        return text(400, "{\"error\":\"a route is a JSON object: *_active true or false, *_domain and *_flow strings\"}");
+                    }
                     FlowRoute video;
                     video.active = json::fieldBool(body, "video_active", true);
                     video.domainId = json::fieldString(body, "video_domain", "");

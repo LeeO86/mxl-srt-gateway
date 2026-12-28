@@ -14,6 +14,7 @@
 ### Fixes
 
 - **One wrong HTTP request ended the gateway with all its channels, without a login.** Two ways: a `Content-Length` that is not a number, on any path, and a request with very deep JSON. Both now get 400. A request body above 1 MiB is refused with 400, and any other error in a handler gives 500 and the log line `http_request_failed`.
+- `POST /api/v1/channels/{id}/route` with broken JSON or a value of the wrong type now gets 400 and changes nothing. Before it got 200, and a number was taken as a flow id.
 - **Many idle HTTP connections could take `/livez`, `/readyz` and the web UI away.** The server now keeps at most 256 connections. For a new one it closes the quietest that has sent no complete request; a WebSocket of an open page goes only when there is no other, a request that is being answered never.
 - **`POST /api/v1/config/import` crashed the gateway when the document had a channel** (exit 139), so an export could not be imported again. The import read the channel list from a value that was already gone. Two more faults of the same import:
   - an export without secrets was refused when a channel had `exposure=internet` ("requires a passphrase"), also on the instance it came from. A channel that exists now keeps its passphrases before the check, not after it.

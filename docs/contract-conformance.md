@@ -16,6 +16,7 @@ Class: **gateway** (SRT to and from MXL), permanent or per production.
 | MF-NMOS-22 | receivers and senders agree (`nmos_state.sh`), but a sender with `master_enable: false` keeps writing its flow |
 | MF-NMOS-26 | receivers: met. Sender with `master_enable: false`: see MF-NMOS-22 |
 | MF-HLT-1 | 200 while the process answers; it does not look at the media threads. It does not depend on anything external |
+| MF-HLT-4 | `/livez` and `/readyz` only read values in memory, and the web port keeps at most 256 connections. The NMOS port (nmos-cpp) has no connection limit, so many idle clients there can use up the file descriptors (not measured here) |
 | MF-STA-13 | passphrases are in the configuration file, in plain text (SHOULD) |
 | MF-EXP-1 | the IS-05 routes (`routes.json`) are not in the export; everything else is |
 | MF-REL-4 | the release image is built by CI and runs the unit tests, but the integration tests run in another workflow that does not block it |
@@ -129,7 +130,7 @@ Class: **gateway** (SRT to and from MXL), permanent or per production.
 | MF-HLT-1 | gap | 200 while the process answers; it does not look at the media threads. It does not depend on anything external |
 | MF-HLT-2 | met | `tests/integration/readiness.sh`. "Registered" is what the Query API says: after an unclean stop, the old entry of the same node counts until the registry drops it |
 | MF-HLT-3 | met | `readiness.sh` runs without an SRT peer |
-| MF-HLT-4 | met | both only read values in memory; `tests/integration/ui_slow_client.sh` |
+| MF-HLT-4 | gap | `/livez` and `/readyz` only read values in memory, and the web port keeps at most 256 connections. The NMOS port (nmos-cpp) has no connection limit, so many idle clients there can use up the file descriptors (not measured here); `tests/integration/ui_slow_client.sh` |
 | MF-HLT-5 | met | the web server starts after the channels; there is no long start |
 | MF-HLT-6 | met | 78, 75 and 143 were run; README, "Run" |
 
