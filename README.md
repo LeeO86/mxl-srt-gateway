@@ -322,7 +322,8 @@ same flow id again, with the first grain within a second. The state survives a r
 (`STATE_DIR/senders.json`) and does not change `/readyz`. The channel status has it in
 `senders`, the UI shows the sender as "off by NMOS". While a channel is stopped its
 senders are not active; `master_enable: true` is refused then (400, start the channel
-first), `false` is kept for its next start. The log has `sender_enabled` and
+first), `false` is kept for its next start. A scheduled activation is kept in memory
+only: a scheduled "off" is lost when the gateway restarts before its time. The log has `sender_enabled` and
 `sender_disabled` with the address of the client.
 
 Shared memory per ingest and second of history (`MXL_HISTORY_DURATION_MS`): video
