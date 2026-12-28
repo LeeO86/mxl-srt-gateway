@@ -150,8 +150,7 @@ both.
    are re-alignments and not counted, nor (since 1.3.2) the first 10 s after
    each, which remove the error the step left.
 
-   Measured on the lab (1080p50, CPU decode, ingest on 4 CPUs) in
-   `~/mxl-lab/avs2/`: see the 1.3.1 entry of `CHANGELOG.md`. The open points
+   Measured on the lab host (1080p50, CPU decode, ingest on 4 CPUs): see the 1.3.1 entry of `CHANGELOG.md`. The open points
    found there are item 9.
 9. **Egress audio and lip-sync settings (1.3.2).** Found with the 1.3.1 loop
    bench (test player → egress → SRT → ingest):
@@ -182,7 +181,7 @@ both.
      step, the residual (≤ 20 ms) is gone at 0.5 % and then by error / 2 s.
      At 10 s that is about 0.2 ms, about 3 ppm of the minute's average.
 
-   Measured on the lab in `~/mxl-lab/avs3/` (see `CHANGELOG.md` 1.3.2; the
+   Measured on the lab host (see `CHANGELOG.md` 1.3.2; the
    egress on 4 CPUs with NVENC, the ingest on 4 others, load = 2 busy loops
    per egress CPU). The egress's own A/V timing is measured on its MPEG-TS
    (`avs3-ts`, `avs3-ts3`: flash and beep PTS against the test player's
@@ -239,7 +238,7 @@ both.
 12. **Loop lip sync under load (1.4.1).** Item 9's swing (−173…+33 ms and one
     −1033 ms under load on the egress CPUs) had three causes, found with a lab
     build that logged the mapping, the aligner and the egress loop once a
-    second (`~/mxl-lab/ss/dbgpatch.py`):
+    second:
     - The egress stamped its video with a frame counter. A loop that falls
       more than 4 grains behind jumps to the current grain, so the stream's
       clock ran slow by every skipped grain (45 of 50 grains a second on the
@@ -303,7 +302,7 @@ both.
 14. **No GPU gauges (1.4.2).** `/metrics` had `nvenc_sessions`,
     `nvdec_sessions` and `gpu_memory_bytes`, read with
     `popen("nvidia-smi --query-gpu=…")` at most every 2 s on a scrape. Each
-    run starts NVML from scratch and sends GSP RPCs. The platform's host-03
+    run starts NVML from scratch and sends GSP RPCs. An
     RTX A4000 hung twice (Xid 119 GSP RPC timeouts, then Xid 154, GPU reset
     required), both times with an `nvidia-smi` among the first RPCs to time
     out. The gauges are removed (the platform decided; its DCGM exporter has
@@ -427,7 +426,7 @@ recorded there; A4000 and L4 are still open.
 | G8 Clean shutdown | met | SIGTERM stops channels, `httpDelete`s the node, optionally `removeOwnDomain`, and exits 143 (`src/main.cpp`). `SHUTDOWN_TIMEOUT_S` defaults to 10. `MXL_CLEANUP_ON_EXIT` defaults false. |
 | G9 IS-05 | met | Senders publish active `mxl_domain_id` and `mxl_flow_id`. Activation with `master_enable` false clears the route. Active routes are stored in `STATE_DIR/routes.json`. |
 | G10 Config export and import | met | `GET /api/v1/config/export` and `POST /api/v1/config/import`. Secrets are omitted unless `secrets=1`. An omitted passphrase on import keeps the stored one. |
-| G11 Image and CI | met | `.github/workflows/container.yaml` pushes `git-<sha7>` and `nightly-dev` on `main`, and `X.Y.Z`, `X.Y`, `X` on a `vX.Y.Z` tag. `latest` is not published. OCI labels include source, revision, licenses and `io.dmf.mxl.revision`. The runtime user is uid 1000. |
+| G11 Image and CI | met | `.github/workflows/container.yaml` pushes `git-<sha7>` and `nightly-dev` on `main`, and `X.Y.Z`, `X.Y`, `X` on a `vX.Y.Z` tag, then creates the GitHub release (CHANGELOG section, digest, manifests). `latest` is not published. OCI labels include source, revision, licenses and `io.dmf.mxl.revision`. The runtime user is uid 1000. |
 | G12 Kubernetes example | met | `deploy/mxl-srt-gateway.yaml`: pod network, standard env, `/livez` and `/readyz`, grace period 30, MXL hostPath, writable `/config`, `supplementalGroups: [1000]`, no `hostIPC`. |
 | G13 Documentation | met | `README.md`, `CHANGELOG.md` 1.0.0, `SPECIFICATION.md` settings table. |
 | G14 Tests | met | `tests/unit/test_logic.cpp` covers the new settings and domain files. `tests/integration/shutdown.sh` covers ready, SIGTERM, exit 143, node DELETE and domain removal. |

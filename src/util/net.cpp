@@ -272,6 +272,26 @@ int httpDelete(std::string const& host, int port, std::string const& path, int t
     return httpExchange("DELETE", host, port, path, timeoutMs);
 }
 
+// TAI - UTC since 2017.
+constexpr std::int64_t kLeapSeconds = 37;
+
+bool taiOffsetValid()
+{
+#if defined(CLOCK_TAI)
+    timespec utc{};
+    timespec tai{};
+    if (::clock_gettime(CLOCK_REALTIME, &utc) != 0 || ::clock_gettime(CLOCK_TAI, &tai) != 0)
+    {
+        return false;
+    }
+    // Read one after the other: half a second of room for a preempted thread.
+    auto const ns = (tai.tv_sec - utc.tv_sec) * 1000000000LL + (tai.tv_nsec - utc.tv_nsec);
+    return ns > kLeapSeconds * 1000000000LL - 500000000LL && ns < kLeapSeconds * 1000000000LL + 500000000LL;
+#else
+    return false;
+#endif
+}
+
 std::uint64_t taiNowNs()
 {
     timespec ts{};
@@ -287,7 +307,6 @@ std::uint64_t taiNowNs()
     }
     // CLOCK_TAI is the facility clock MXL uses. If it is unavailable, shift
     // UTC by the current fixed leap-second offset so indices still advance.
-    constexpr std::uint64_t kLeapSeconds = 37;
     return (static_cast<std::uint64_t>(ts.tv_sec) + kLeapSeconds) * 1000000000ULL + static_cast<std::uint64_t>(ts.tv_nsec);
 }
 

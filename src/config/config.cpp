@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -632,7 +633,9 @@ LoadedConfig loadFromSources(std::map<std::string, std::string> const& fileValue
     loaded.config.stateDir = take("STATE_DIR", "/config");
     loaded.config.shutdownTimeoutS = envInt({{"SHUTDOWN_TIMEOUT_S", take("SHUTDOWN_TIMEOUT_S", "10")}}, "SHUTDOWN_TIMEOUT_S", 10, &error);
     loaded.config.cleanupOnExit = truthy(take("MXL_CLEANUP_ON_EXIT", "false"));
-    auto const hostSet = envValues.count("NMOS_HOST_ADDRESS") != 0 || fileValues.count("NMOS_HOST_ADDRESS") != 0;
+    // An alias in the environment beats the file, which has both names once it was saved.
+    auto const hostSet = envValues.count("NMOS_HOST_ADDRESS") != 0 ||
+                         (fileValues.count("NMOS_HOST_ADDRESS") != 0 && envValues.count("SRTGW_PUBLIC_IP") == 0);
     auto const aliasSet = envValues.count("SRTGW_PUBLIC_IP") != 0 || fileValues.count("SRTGW_PUBLIC_IP") != 0;
     if (hostSet)
     {
@@ -662,7 +665,8 @@ LoadedConfig loadFromSources(std::map<std::string, std::string> const& fileValue
     {
         error += "SRT_PEER_URL_HOST must be a host name or an IP address; ";
     }
-    auto const historyMsSet = envValues.count("MXL_HISTORY_DURATION_MS") != 0 || fileValues.count("MXL_HISTORY_DURATION_MS") != 0;
+    auto const historyMsSet = envValues.count("MXL_HISTORY_DURATION_MS") != 0 ||
+                              (fileValues.count("MXL_HISTORY_DURATION_MS") != 0 && envValues.count("SRTGW_HISTORY_DURATION_NS") == 0);
     auto const historyNsSet = envValues.count("SRTGW_HISTORY_DURATION_NS") != 0 || fileValues.count("SRTGW_HISTORY_DURATION_NS") != 0;
     try
     {
@@ -766,6 +770,15 @@ void readConfigFile(std::string const& path, std::map<std::string, std::string>*
     std::ifstream in(path);
     if (!in)
     {
+        // A new instance has an empty state directory: the first change saves the file. Without the
+        // directory (a wrong path, a volume that is not mounted) nothing could be saved.
+        std::error_code ec;
+        auto const dir = std::filesystem::absolute(path, ec).parent_path();
+        if (!ec && !std::filesystem::exists(path, ec) && !ec && std::filesystem::is_directory(dir, ec))
+        {
+            log::error("config_file_missing", {{"path", path}, {"detail", "starting without channels, with the environment and the defaults"}});
+            return;
+        }
         throw ConfigError("cannot read config file " + path);
     }
     std::stringstream buffer;
@@ -1044,6 +1057,7 @@ std::string configToJson(LoadedConfig const& loaded, bool includeSecrets)
     add("LOG_LEVEL", cfg.logLevel);
     add("NMOS_HOST_ADDRESS", cfg.hostAddress);
     add("SRTGW_PUBLIC_IP", cfg.hostAddress);
+    add("SRT_PEER_URL_HOST", cfg.peerUrlHost);
     obj["MXL_HISTORY_DURATION_MS"] = picojson::value(static_cast<double>(cfg.historyDurationNs / 1000000));
     obj["SRTGW_HISTORY_DURATION_NS"] = picojson::value(static_cast<double>(cfg.historyDurationNs));
     add("STATE_DIR", cfg.stateDir);
@@ -1093,11 +1107,13 @@ std::string configToEnv(Config const& config)
     out << "NMOS_PORT=" << config.nmosPort << "\n";
     out << "NMOS_SEED=" << config.nmosSeed << "\n";
     out << "NMOS_LABEL=" << config.nmosLabel << "\n";
+    out << "NMOS_TAGS=" << config.nmosTagsJson << "\n";
     out << "WEB_PORT=" << config.webPort << "\n";
     out << "WIDGET_FRAME_ANCESTORS=" << config.widgetFrameAncestors << "\n";
     out << "LOG_LEVEL=" << config.logLevel << "\n";
     out << "NMOS_HOST_ADDRESS=" << config.hostAddress << "\n";
     out << "SRTGW_PUBLIC_IP=" << config.hostAddress << "\n";
+    out << "SRT_PEER_URL_HOST=" << config.peerUrlHost << "\n";
     out << "MXL_HISTORY_DURATION_MS=" << (config.historyDurationNs / 1000000) << "\n";
     out << "STATE_DIR=" << config.stateDir << "\n";
     out << "SHUTDOWN_TIMEOUT_S=" << config.shutdownTimeoutS << "\n";
@@ -1116,6 +1132,9 @@ std::string infoJson(Config const& config)
     obj["label"] = picojson::value(config.nmosLabel.empty() ? config.hostId : config.nmosLabel);
     obj["host_address"] = picojson::value(config.hostAddress);
     obj["config_file"] = picojson::value(config.configFile);
+    // Started without it, and nothing saved since.
+    std::error_code ec;
+    obj["config_file_missing"] = picojson::value(!config.configFile.empty() && !std::filesystem::exists(config.configFile, ec));
     return picojson::value(obj).serialize();
 }
 } // namespace srtgw

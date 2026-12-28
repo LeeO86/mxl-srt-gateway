@@ -22,6 +22,7 @@ public:
 
     void start();
     void stop();
+    // True once the channels run and every ingest has its output flows; stays true until stop().
     [[nodiscard]] bool ready() const;
     [[nodiscard]] std::string statusJson() const;
     [[nodiscard]] std::string channelJson(std::string const& id, bool found) const;
@@ -34,18 +35,24 @@ public:
 
 private:
     void supervise();
-    std::shared_ptr<MxlDomain> openInput(std::string const& domainId, bool* mirror);
+    std::shared_ptr<MxlDomain> openInput(std::string const& domainId, std::string const& flowId, std::string const& current, bool* mirror);
     void launch(ChannelConfig const& channel);
     void loadRoutes();
     void saveRoutes() const;
+    // The content of routes.json; needs mu_.
+    [[nodiscard]] std::string routesJson() const;
 
     ConfigStore& store_;
     std::shared_ptr<MxlDomain> output_;
     NmosIds ids_;
     std::atomic<bool> stop_{true};
     std::atomic<bool> ready_{false};
+    mutable std::atomic<bool> flowsSeen_{false};
     std::thread supervisor_;
     mutable std::mutex mu_;
+    // Held while routes.json is written, so the newest one is written last. Not mu_: every egress
+    // asks for its route on every grain, and a flush can take long.
+    mutable std::mutex routesFileMu_;
     struct Slot
     {
         std::string signature;

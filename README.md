@@ -49,6 +49,8 @@ tests/integration/stop.sh ./build/mxl-srt-gateway
 tests/integration/avsync.sh ./build/mxl-srt-gateway
 tests/integration/egress_gaps.sh ./build/mxl-srt-gateway
 tests/integration/hevc_fields.sh ./build/mxl-srt-gateway
+tests/integration/nmos_state.sh ./build/mxl-srt-gateway
+tests/integration/readiness.sh ./build/mxl-srt-gateway
 tests/integration/ui_slow_client.sh ./build/mxl-srt-gateway
 ```
 
@@ -93,7 +95,7 @@ the secret; they are never logged and are omitted from the API unless
 | `MXL_OUTPUT_DOMAIN_DIR` | `/Volumes/mxl/srtgw-<seed>` | this function's domain, created if missing |
 | `MXL_OUTPUT_DOMAIN_ID` | UUIDv5 from `NMOS_SEED` | stable domain id. An existing `domain_def.json` with a different id is not overwritten |
 | `MXL_HISTORY_DURATION_MS` | `1000` | `history_duration` written when this process creates `options.json`. `SRTGW_HISTORY_DURATION_NS` is the old name |
-| `MXL_CLEANUP_ON_EXIT` | `false` | on SIGTERM, delete only this function's output domain directory |
+| `MXL_CLEANUP_ON_EXIT` | `false` | on SIGTERM, delete only this function's output domain directory (not when another domain is inside it or another process still writes a flow in it) |
 | `STATE_DIR` | `/config` | writable state directory |
 | `SHUTDOWN_TIMEOUT_S` | `10` | bound on SIGTERM work |
 | `DECODER` / `ENCODER` | `auto` | `auto`, `nvdec`/`nvenc`, or `cpu` |
@@ -104,14 +106,24 @@ the secret; they are never logged and are omitted from the API unless
 | `NMOS_QUERY_ADDRESS` | the registry address | Query API host used by `/readyz` |
 | `NMOS_QUERY_PORT` | registry port + 1 | Query API port. The registry's Query WebSocket is that port + 1 (`P+2` when registration is `P`) |
 | `NMOS_DNS_SD` | `false` | `false` disables DNS-SD browse and mDNS advertisement (`pri` and `highest_pri` are max int). No Avahi daemon is required |
-| `NMOS_HOST_ADDRESS` | first non-loopback IPv4 | address announced on the node, in IS-05, and in the UI request line. Must be an IPv4 literal, not `0.0.0.0`, `127.0.0.1` or a hostname. `SRTGW_PUBLIC_IP` is the same setting |
+| `NMOS_HOST_ADDRESS` | first non-loopback IPv4, looked up at every start | address announced on the node, in IS-05, and in the UI request line. Must be an IPv4 literal, not `0.0.0.0`, `127.0.0.1` or a hostname. `SRTGW_PUBLIC_IP` is the same setting |
 | `SRT_PEER_URL_HOST` | empty | host name or IP in the channels' `peer_url` (the copyable `srt://` line) instead of the announced address, e.g. the node's or an edge's name when the announced address is a pod IP that nobody outside the cluster can reach. Only the peer URL uses it |
 | `HOST_ID` | hostname | identity used in the default seed. It is not announced as an address |
 | `LOG_LEVEL` | `info` | |
-| `SRTGW_CONFIG_FILE` | unset | JSON file of the settings above plus `channels` |
+| `SRTGW_CONFIG_FILE` | unset | JSON file of the settings above plus `channels`. When it does not exist yet but its directory does, the gateway starts without channels (error `config_file_missing` in the log and `"config_file_missing": true` in `GET /api/v1/info`) and the first change creates it. Without the directory: exit 78 |
 
-`/readyz` is 200 only when channels are up and, if `NMOS_REGISTRY_ADDRESS` is
-set, the Query API lists this node. `/livez` is 200 while the process is up.
+A change of any setting but `LOG_LEVEL` needs a restart (`restart_required` in
+`GET /config`); channel changes apply at once. The environment beats the file,
+also when it uses the older name of a setting.
+
+`/readyz` is 200 once the output flows of the ingest channels exist and, if
+`NMOS_REGISTRY_ADDRESS` is set, the Query API has listed this node once since the
+start; before that it is 503 with a `reason`. It does not wait for SRT peers or
+input flows, and a registry that is lost later does not change the code: the body
+has `nmos_registered` (false and the metric 0 also without a registry, so alert on it
+only where one is set) and `timing_trusted` (false when
+the host's `CLOCK_TAI` is not 37 s ahead of UTC; also an error `tai_offset_wrong`
+in the log at the start). `/livez` is 200 while the process is up.
 `/metrics` is Prometheus text with the `mxl_srt_gateway_` prefix: per channel
 state, SRT statistics, frames, frame sync, audio, decode and encode rates,
 `codec_delay_ms`, `encode_latency_seconds`, `codec_info`, `failover_active`,
@@ -120,7 +132,9 @@ state, SRT statistics, frames, frame sync, audio, decode and encode rates,
 `egress_repeated_frames_total`, `egress_slate_frames_total`,
 `egress_audio_silent_grains_total`, `ingest_audio_underrun_samples_total`,
 `audio_hold_ms`, `srt_connect_failures_total` (failed connect
-attempts of a caller or rendezvous channel's main link); per process `process_resident_bytes`. It has no GPU gauges (1.4.2): the node's
+attempts of a caller or rendezvous channel's main link); per process `build_info`
+(labels `version`, `mxl`), `nmos_registered`, `timing_trusted`,
+`process_resident_bytes`, `process_cpu_seconds`. It has no GPU gauges (1.4.2): the node's
 DCGM exporter has GPU memory and NVENC/NVDEC load. Whether a channel's video
 runs on NVDEC or NVENC is its status's `video_codec_hw` (`nvdec`, `nvenc`,
 `none`) and the `codec_opened` log line of each decoder or encoder open, with
@@ -270,6 +284,33 @@ neither `egress.audio_tracks` nor `egress.audio_preset` keeps the channel
 default, 8 stereo AAC tracks of MXL channels 1–16 (`8x-stereo-aac`); on the
 lab host those 8 encoders take about 0.9 of a core in the egress loop. Set
 `audio_preset` (`stereo` is one track of channels 1–2) or the tracks.
+
+## Flows and labels
+
+The channels come from the configuration file or the UI. Each ingest writes one
+`video/v210` flow in its target format and one `audio/float32` flow (48 kHz) per
+audio output (default one with 16 channels); each egress has one video and one
+audio receiver. All ids come from `NMOS_SEED` and the channel id, so sorting,
+renaming or deleting other channels does not change them. **Another target format
+is another flow id**: receivers of that flow have to be connected again.
+
+NMOS labels are `<channel label> video` for the video sender or receiver and
+`<channel label> audio` for the audio; the group hints are `<channel label>:Video`
+and `<channel label>:Audio <n>`. Give each channel its own label: two channels with
+the same one cannot be told apart by label.
+
+Shared memory per ingest and second of history (`MXL_HISTORY_DURATION_MS`): video
+5.5 MB per 1080-line frame, about 280 MB at 1080p50; audio about 0.4 MB per
+channel. It counts towards the memory limit of the gateway's container.
+
+`POST /api/v1/config/import` replaces the global settings and the whole channel
+list (a document without `channels` removes them), also while channels run; the
+globals then need a restart. Channels that exist keep their passphrases when the
+document has none. The export does not have the IS-05 connections; they are in
+`routes.json`.
+
+The state of this function against the media function contract is in
+[`docs/contract-conformance.md`](docs/contract-conformance.md).
 
 ## Caller failures and the peer URL
 

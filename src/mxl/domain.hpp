@@ -28,14 +28,14 @@ struct DomainRecord
 };
 
 std::vector<DomainRecord> scanDomains(std::string const& root);
-std::string resolveDomainPath(std::string const& root, std::string const& id);
 // GET /api/v1/domains: each domain's label and its flows (<id>.mxl-flow/flow_def.json) with
 // label, media type and format. `ownId` marks this process's output domain.
 std::string domainsJson(std::vector<DomainRecord> const& domains, std::string const& ownId);
 // Creates the directory and writes domain_def.json and options.json only when they are absent.
 // An existing domain_def.json with a different id is left untouched and reported in error.
 bool ensureOutputDomain(std::string const& path, std::string const& id, std::int64_t historyNs, std::string* error);
-// Deletes path when its domain_def.json id matches. Refuses an empty path, "/", and a mismatched id.
+// Deletes path when its domain_def.json id matches. Refuses an empty path, "/", a mismatched id, a path
+// with another domain inside, and one where another process writes a flow.
 bool removeOwnDomain(std::string const& path, std::string const& id);
 
 // One part of an MXL audio slice: channel c's samples start at data + c * stride.
@@ -60,6 +60,8 @@ public:
     [[nodiscard]] std::string const& path() const;
     [[nodiscard]] std::string const& id() const;
     void garbageCollect();
+    // True when the flow's newest grain or sample is less than 500 ms old.
+    [[nodiscard]] bool flowLive(std::string const& flowId) const;
 #if SRTGW_WITH_MXL
     [[nodiscard]] mxlInstance instance() const;
     // mxlCreateFlowWriter, never while garbageCollect runs, retried once. A flow left by a killed
@@ -98,7 +100,8 @@ private:
 class MxlAudioWriter
 {
 public:
-    MxlAudioWriter(MxlDomain& domain, std::string flowId, std::string label, std::string group, int channels);
+    // `rate` is the rate of the writes: one grain's samples at a time.
+    MxlAudioWriter(MxlDomain& domain, std::string flowId, std::string label, std::string group, int channels, Rate const& rate);
     ~MxlAudioWriter();
     bool write(std::uint64_t endIndex, float const* interleaved, int frames, int channels);
 
@@ -133,9 +136,11 @@ public:
     void close();
     [[nodiscard]] bool isOpen() const;
     // True when the flow this reader maps is gone: its data file is missing or has another
-    // device/inode than at open, or MXL reported the flow invalid. The reader then reads the
-    // deleted files, and only a new open reads the writer's new flow.
+    // device/inode than at open. The reader then reads the deleted files, and only a new open
+    // reads the writer's new flow.
     [[nodiscard]] bool replaced() const;
+    // True when MXL reported the flow invalid.
+    [[nodiscard]] bool invalid() const { return invalid_; }
     [[nodiscard]] std::uint64_t head() const;
     [[nodiscard]] VideoFormat format() const;
     bool read(std::uint64_t index, std::uint64_t timeoutNs, std::vector<std::uint8_t>& payload, bool* invalid);
@@ -169,8 +174,9 @@ public:
     bool open(MxlDomain& domain, std::string const& flowId);
     void close();
     [[nodiscard]] bool isOpen() const;
-    // See MxlVideoReader::replaced.
+    // See MxlVideoReader.
     [[nodiscard]] bool replaced() const;
+    [[nodiscard]] bool invalid() const { return invalid_; }
     [[nodiscard]] int channels() const;
     // The flow's head sample index (0 when closed).
     [[nodiscard]] std::uint64_t head() const;

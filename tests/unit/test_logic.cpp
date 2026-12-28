@@ -12,6 +12,7 @@
 #include "ops/widgets.hpp"
 #include "srt/access.hpp"
 #include "srt/url.hpp"
+#include "util/file.hpp"
 #include "util/jsonutil.hpp"
 #include "util/net.hpp"
 #include "util/uuid.hpp"
@@ -25,6 +26,12 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
+#include <sstream>
+
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 using namespace srtgw;
 
@@ -61,6 +68,83 @@ TEST_CASE("config environment overrides the file and defaults")
     CHECK(isUuid(loaded.config.mxlOutputDomainId));
 }
 
+TEST_CASE("an alias in the environment beats the file")
+{
+    // A saved file has both names.
+    std::map<std::string, std::string> const file = {{"NMOS_HOST_ADDRESS", "10.1.1.1"}, {"SRTGW_PUBLIC_IP", "10.1.1.1"},
+        {"MXL_HISTORY_DURATION_MS", "1000"}, {"SRTGW_HISTORY_DURATION_NS", "1000000000"}};
+    auto const loaded = loadFromSources(file, "", {{"SRTGW_PUBLIC_IP", "10.2.2.2"}, {"SRTGW_HISTORY_DURATION_NS", "200000000"}});
+    CHECK(loaded.config.hostAddress == "10.2.2.2");
+    CHECK(loaded.config.historyDurationNs == 200000000LL);
+    CHECK(loadFromSources(file, "", {}).config.hostAddress == "10.1.1.1");
+}
+
+TEST_CASE("the exports have every setting")
+{
+    auto const loaded = loadFromSources({}, "", {{"SRT_PEER_URL_HOST", "edge.example"}, {"NMOS_TAGS", R"({"a":["b"]})"}});
+    auto const env = configToEnv(loaded.config);
+    auto const file = json::parse(configToJson(loaded, true), nullptr);
+    for (auto const& key : globalKeys())
+    {
+        CHECK_MESSAGE(json::has(file, key), key);
+        // The one alias the environment export leaves out.
+        CHECK_MESSAGE((env.find(key + "=") != std::string::npos || key == "SRTGW_HISTORY_DURATION_NS"), key);
+    }
+}
+
+TEST_CASE("a missing config file is a start with the defaults")
+{
+    std::map<std::string, std::string> globals;
+    std::string channels;
+    CHECK_NOTHROW(readConfigFile("/tmp/srtgw-no-such-file.json", &globals, &channels));
+    CHECK(loadFromSources(globals, channels, {}).config.channels.empty());
+    // Nothing could be saved there: a wrong path, or a volume that is not mounted.
+    CHECK_THROWS_AS(readConfigFile("/tmp/srtgw-no-such-dir/config.json", &globals, &channels), ConfigError);
+    // There, but not a configuration.
+    CHECK_THROWS_AS(readConfigFile("/tmp", &globals, &channels), ConfigError);
+}
+
+TEST_CASE("an address that was found on the host is not saved, a set one is")
+{
+    auto const path = (std::filesystem::temp_directory_path() / ("srtgw-address-" + std::to_string(::getpid()) + ".json")).string();
+    auto loaded = loadFromSources({}, "[]", {});
+    loaded.config.configFile = path;
+    CHECK(infoJson(loaded.config).find("\"config_file_missing\":true") != std::string::npos);
+    ConfigStore store(loaded);
+    auto const saved = [&path](std::string const& key) {
+        std::ifstream in(path);
+        std::stringstream text;
+        text << in.rdbuf();
+        std::string error;
+        return json::fieldString(json::parse(text.str(), &error), key, "none");
+    };
+    store.replaceGlobals({{"LOG_LEVEL", "warn"}});
+    CHECK(infoJson(store.config()).find("\"config_file_missing\":false") != std::string::npos);
+    CHECK(saved("LOG_LEVEL") == "warn");
+    CHECK(saved("NMOS_HOST_ADDRESS") == "none");
+    CHECK(saved("SRTGW_PUBLIC_IP") == "none");
+    store.replaceGlobals({{"NMOS_HOST_ADDRESS", "10.1.2.3"}});
+    CHECK(saved("NMOS_HOST_ADDRESS") == "10.1.2.3");
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("a file is replaced as a whole or not at all")
+{
+    auto const dir = std::filesystem::temp_directory_path() / ("srtgw-file-" + std::to_string(::getpid()));
+    std::filesystem::create_directories(dir);
+    auto const path = (dir / "config.json").string();
+    std::string error;
+    CHECK(replaceFile(path, "old", &error));
+    CHECK(std::filesystem::file_size(path) == 3);
+    // /dev/full takes no byte, like a full volume.
+    std::filesystem::create_symlink("/dev/full", path + ".tmp");
+    CHECK_FALSE(replaceFile(path, "new text", &error));
+    CHECK(error.find("No space left") != std::string::npos);
+    CHECK(std::filesystem::file_size(path) == 3);
+    std::filesystem::remove(path);
+    std::filesystem::remove(dir);
+}
+
 TEST_CASE("platform settings keep aliases and reject bad announce addresses")
 {
     auto const host = loadFromSources({}, "", {{"NMOS_HOST_ADDRESS", "10.1.2.3"}, {"SRTGW_PUBLIC_IP", "10.9.9.9"}});
@@ -84,16 +168,16 @@ TEST_CASE("platform settings keep aliases and reject bad announce addresses")
     CHECK(querySet.config.nmosQueryPort == 4002);
 
     CHECK_THROWS_AS(loadFromSources({}, "", {{"NMOS_TAGS", "[1]"}}), ConfigError);
-    auto const tags = loadFromSources({}, "", {{"NMOS_TAGS", "{\"urn:x-srf:production\":[\"sport-sa\"],\"urn:x-srf:function\":[\"srt1\"]}"}});
-    CHECK(tags.config.nmosTagsJson.find("sport-sa") != std::string::npos);
+    auto const tags = loadFromSources({}, "", {{"NMOS_TAGS", "{\"urn:x-example:production\":[\"studio-1\"],\"urn:x-example:function\":[\"srt1\"]}"}});
+    CHECK(tags.config.nmosTagsJson.find("studio-1") != std::string::npos);
     CHECK(tags.config.cleanupOnExit == false);
     CHECK(loadFromSources({}, "", {{"MXL_CLEANUP_ON_EXIT", "true"}}).config.cleanupOnExit);
     CHECK(loadFromSources({}, "", {}).config.stateDir == "/config");
     CHECK(loadFromSources({}, "", {}).config.shutdownTimeoutS == 10);
     CHECK(loadFromSources({}, "", {}).config.nmosDnsSd == false);
 
-    auto const a = makeNmosIds("sport-sa-srtgw");
-    auto const b = makeNmosIds("sport-sa-srtgw");
+    auto const a = makeNmosIds("studio-1-srtgw");
+    auto const b = makeNmosIds("studio-1-srtgw");
     CHECK(a.node == b.node);
     CHECK(a.domain == b.domain);
     CHECK(a.node != makeNmosIds("other").node);
@@ -121,6 +205,20 @@ TEST_CASE("output domain files are not overwritten and cleanup stays inside the 
     CHECK(text.find("\"tags\":{}") != std::string::npos);
     CHECK_FALSE(removeOwnDomain(path.string(), "22222222-2222-4222-8222-222222222222"));
     CHECK(std::filesystem::exists(path / "domain_def.json"));
+    // Another domain inside: the directory is not only ours.
+    std::filesystem::create_directory(path / "other");
+    std::ofstream(path / "other" / "domain_def.json") << "{}";
+    CHECK_FALSE(removeOwnDomain(path.string(), "11111111-1111-4111-8111-111111111111"));
+    CHECK(std::filesystem::exists(path / "other" / "domain_def.json"));
+    std::filesystem::remove(path / "other" / "domain_def.json");
+    // Another process writes a flow: MXL writers hold a shared lock on its data file.
+    std::filesystem::create_directory(path / "a.mxl-flow");
+    std::ofstream(path / "a.mxl-flow" / "data") << "x";
+    int const writer = ::open((path / "a.mxl-flow" / "data").c_str(), O_RDONLY);
+    REQUIRE(::flock(writer, LOCK_SH) == 0);
+    CHECK_FALSE(removeOwnDomain(path.string(), "11111111-1111-4111-8111-111111111111"));
+    CHECK(std::filesystem::exists(path / "domain_def.json"));
+    ::close(writer);
     CHECK(removeOwnDomain(path.string(), "11111111-1111-4111-8111-111111111111"));
     CHECK_FALSE(std::filesystem::exists(path));
     CHECK_FALSE(removeOwnDomain("/", "11111111-1111-4111-8111-111111111111"));
@@ -1128,7 +1226,7 @@ TEST_CASE("a video mapping step moves the queued audio up to 1 s, beyond it the 
     CHECK(mapShiftSamples(1000 * ms) == 48000);
     CHECK(mapShiftSamples(-40000 * ms) == -1920000);
     CHECK(mapShiftSamples(1000 * ms + 1) == kClearQueue);
-    // 1.4.6 on test-all-srt: the 33-bit wrap, 95 443 718 ms, inserted 18 GB of silence per channel.
+    // Seen with 1.4.6: the 33-bit wrap, 95 443 718 ms, inserted 18 GB of silence per channel.
     CHECK(mapShiftSamples(95443718 * ms) == kClearQueue);
 }
 
@@ -1615,7 +1713,11 @@ TEST_CASE("metrics render the channel set")
     channel.audioUnderrunSamples = 960;
     channel.audioHoldMs = 372.5;
     metrics.channels.push_back(channel);
+    channel.id = "in2";
+    metrics.channels.push_back(channel);
+    metrics.cpuSeconds = 1234567.25;
     auto const text = renderMetrics(metrics);
+    CHECK(text.find("mxl_srt_gateway_process_cpu_seconds 1234567.25\n") != std::string::npos);
     CHECK(text.find("mxl_srt_gateway_channel_state{channel=\"in1\"} 4") != std::string::npos);
     CHECK(text.find("mxl_srt_gateway_framesync_repeats_total{channel=\"in1\"} 2") != std::string::npos);
     CHECK(text.find("mxl_srt_gateway_codec_info{channel=\"in1\"") != std::string::npos);
@@ -1631,6 +1733,23 @@ TEST_CASE("metrics render the channel set")
     CHECK(text.find("mxl_srt_gateway_srt_connect_failures_total{channel=\"in1\"} 5") != std::string::npos);
     CHECK(text.find("mxl_srt_gateway_ingest_audio_underrun_samples_total{channel=\"in1\"} 960") != std::string::npos);
     CHECK(text.find("mxl_srt_gateway_audio_hold_ms{channel=\"in1\"} 372.5") != std::string::npos);
+    // Every metric has one TYPE line and its samples follow it in one group.
+    std::set<std::string> families;
+    std::string family;
+    std::istringstream lines(text);
+    for (std::string line; std::getline(lines, line);)
+    {
+        if (line.starts_with("# TYPE "))
+        {
+            family = line.substr(7, line.find(' ', 7) - 7);
+            CHECK_MESSAGE(families.insert(family).second, family);
+        }
+        else if (!line.starts_with("#"))
+        {
+            CHECK_MESSAGE(line.starts_with(family), line);
+        }
+    }
+    CHECK(text.find("mxl_srt_gateway_build_info{version=\"") != std::string::npos);
     // No GPU gauges: reading them ran nvidia-smi (1.4.2).
     CHECK(text.find("nvdec_sessions") == std::string::npos);
     CHECK(text.find("nvenc_sessions") == std::string::npos);

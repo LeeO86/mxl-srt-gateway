@@ -55,7 +55,7 @@ spec:
             - name: NMOS_LABEL
               value: MXL SRT Gateway
             - name: NMOS_TAGS
-              value: '{"urn:x-srf:production":["example"],"urn:x-srf:function":["srtgw"]}'
+              value: '{"urn:x-example:production":["example"],"urn:x-example:function":["srtgw"]}'
             - name: MXL_DOMAIN_SCAN_PATH
               value: /Volumes/mxl
             - name: MXL_OUTPUT_DOMAIN_DIR
@@ -103,6 +103,8 @@ spec:
             runAsUser: 1000
             runAsGroup: 1000
             allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
       volumes:
         - name: mxl
           hostPath:

@@ -70,18 +70,6 @@ std::vector<DomainRecord> scanDomains(std::string const& root)
     return found;
 }
 
-std::string resolveDomainPath(std::string const& root, std::string const& id)
-{
-    for (auto const& domain : scanDomains(root))
-    {
-        if (domain.id == id)
-        {
-            return domain.path;
-        }
-    }
-    return {};
-}
-
 std::string videoFlowJson(std::string const& id, std::string const& label, std::string const& group, VideoFormat const& format)
 {
     std::ostringstream out;
@@ -204,6 +192,25 @@ void MxlDomain::garbageCollect()
 #endif
 }
 
+bool MxlDomain::flowLive(std::string const& flowId) const
+{
+    bool live = false;
+#if SRTGW_WITH_MXL
+    mxlFlowReader reader = nullptr;
+    if (mxlCreateFlowReader(instance_, flowId.c_str(), nullptr, &reader) == MXL_STATUS_OK)
+    {
+        // By the head index: MXL's lastWriteTime stays at the creation time for audio.
+        mxlFlowInfo info{};
+        live = mxlFlowReaderGetInfo(reader, &info) == MXL_STATUS_OK && info.runtime.headIndex != MXL_UNDEFINED_INDEX &&
+               mxlIndexToTimestamp(&info.config.common.grainRate, info.runtime.headIndex) + 500000000ULL > taiNowNs();
+        mxlReleaseFlowReader(instance_, reader);
+    }
+#else
+    (void)flowId;
+#endif
+    return live;
+}
+
 #if SRTGW_WITH_MXL
 mxlStatus MxlDomain::createFlowWriter(std::string const& flowId, std::string const& def, char const* options, mxlFlowWriter* writer, mxlFlowConfigInfo* info,
     bool* created)
@@ -312,7 +319,7 @@ bool MxlVideoWriter::write(std::uint64_t index, std::uint8_t const* data, std::s
 #endif
 }
 
-MxlAudioWriter::MxlAudioWriter(MxlDomain& domain, std::string flowId, std::string label, std::string group, int channels)
+MxlAudioWriter::MxlAudioWriter(MxlDomain& domain, std::string flowId, std::string label, std::string group, int channels, Rate const& rate)
 #if SRTGW_WITH_MXL
     : domain_(domain)
 #endif
@@ -321,7 +328,10 @@ MxlAudioWriter::MxlAudioWriter(MxlDomain& domain, std::string flowId, std::strin
     auto const def = audioFlowJson(flowId, label, group, channels);
     bool created = false;
     mxlFlowConfigInfo info{};
-    auto const status = domain.createFlowWriter(flowId, def, "{\"maxCommitBatchSizeHint\":2000}", &writer_, &info, &created);
+    // The real size of a write, at most.
+    int const grainSamples = (48000 * rate.den + rate.num - 1) / rate.num;
+    auto const options = "{\"maxCommitBatchSizeHint\":" + std::to_string(grainSamples) + "}";
+    auto const status = domain.createFlowWriter(flowId, def, options.c_str(), &writer_, &info, &created);
     if (status != MXL_STATUS_OK)
     {
         throw std::runtime_error("audio flow writer failed for " + flowId);
@@ -336,6 +346,7 @@ MxlAudioWriter::MxlAudioWriter(MxlDomain& domain, std::string flowId, std::strin
     (void)label;
     (void)group;
     (void)channels;
+    (void)rate;
 #endif
 }
 
@@ -481,7 +492,7 @@ bool MxlVideoReader::replaced() const
 {
 #if SRTGW_WITH_MXL
     FlowFileId now;
-    return open_ && (invalid_ || !flowFileId(domain_->path(), flowId_, &now) || !(now == file_));
+    return open_ && (!flowFileId(domain_->path(), flowId_, &now) || !(now == file_));
 #else
     return false;
 #endif
@@ -614,7 +625,7 @@ bool MxlAudioReader::replaced() const
 {
 #if SRTGW_WITH_MXL
     FlowFileId now;
-    return open_ && (invalid_ || !flowFileId(domain_->path(), flowId_, &now) || !(now == file_));
+    return open_ && (!flowFileId(domain_->path(), flowId_, &now) || !(now == file_));
 #else
     return false;
 #endif

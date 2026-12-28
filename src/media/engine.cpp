@@ -1593,8 +1593,9 @@ void IngestPipeline::runClock()
             for (std::size_t i = 0; i < audioFlows_.size() && i < config_.audioOutputs.size(); ++i)
             {
                 audioWriters.push_back(std::make_unique<MxlAudioWriter>(*domain_, audioFlows_[i], config_.label + " audio " + std::to_string(i + 1),
-                    config_.label + ":Audio " + std::to_string(i + 1), config_.audioOutputs[i].channels));
+                    config_.label + ":Audio " + std::to_string(i + 1), config_.audioOutputs[i].channels, config_.target.rate));
             }
+            flowsOpen_.store(true);
         }
     }
     catch (std::exception const& ex)
@@ -2092,6 +2093,9 @@ void EgressPipeline::run()
     std::shared_ptr<MxlDomain> openDomain;
     // The audio flow's domain: openDomain, or its own when the audio comes from another function.
     std::shared_ptr<MxlDomain> openAudioDomain;
+    // The open domain is a mirror of another host's: read later, see `offset`.
+    bool videoMirror = false;
+    bool audioMirror = false;
     MxlVideoReader videoReader;
     MxlAudioReader audioReader;
     // The activation the readers belong to (domain, flows, generations).
@@ -2101,6 +2105,8 @@ void EgressPipeline::run()
     std::string openReason = "activation";
     auto nextOpen = std::chrono::steady_clock::time_point{};
     auto nextCheck = std::chrono::steady_clock::time_point{};
+    auto nextLook = std::chrono::steady_clock::time_point{};
+    auto nextInvalid = std::chrono::steady_clock::time_point{};
     // A flow's head as last seen, when it last moved, and whether its stall was answered by a
     // reopen already (once per stall). [0] video, [1] audio.
     struct HeadWatch
@@ -2113,6 +2119,7 @@ void EgressPipeline::run()
             head = now;
             moved = at;
         }
+        [[nodiscard]] bool still(std::chrono::steady_clock::time_point at) const { return at - moved >= std::chrono::seconds(1); }
         // True once the head has not moved for 1 s and no reopen answered it yet.
         bool stalled(std::uint64_t now, std::chrono::steady_clock::time_point at)
         {
@@ -2122,7 +2129,7 @@ void EgressPipeline::run()
                 reopened = false;
                 return false;
             }
-            return !reopened && at - moved >= std::chrono::seconds(1);
+            return !reopened && still(at);
         }
     };
     HeadWatch watch[2];
@@ -2475,7 +2482,7 @@ void EgressPipeline::run()
         // Video and audio are read this many source frames before the output grain's time.
         bool const wantVideo = videoRoute.active && !videoRoute.flowId.empty();
         bool const wantAudio = audioRoute.active && !audioRoute.flowId.empty();
-        int const offset = config_.egress.readOffsetGrains + (videoRoute.mirror || (wantAudio && audioRoute.mirror) ? 4 : 0);
+        int const offset = config_.egress.readOffsetGrains + (videoMirror || audioMirror ? 4 : 0);
         std::string state = "waiting";
         std::uint8_t const* picture = slateFrame.data();
         std::size_t pictureSize = slateFrame.size();
@@ -2496,6 +2503,8 @@ void EgressPipeline::run()
             audioReader.close();
             openDomain.reset();
             openAudioDomain.reset();
+            videoMirror = false;
+            audioMirror = false;
             hold.reset();
             heldValid = false;
             openRoute = routeKey;
@@ -2515,6 +2524,14 @@ void EgressPipeline::run()
                 nextCheck = now + std::chrono::milliseconds(250);
                 bool videoGone = videoReader.isOpen() && videoReader.replaced();
                 bool audioGone = audioReader.isOpen() && audioReader.replaced();
+                // MXL calls a flow invalid when its writer deleted it, but also files that another
+                // tool copied, on every read: those are opened again every 2 s at most.
+                if (!videoGone && !audioGone && now >= nextInvalid)
+                {
+                    videoGone = videoReader.isOpen() && videoReader.invalid();
+                    audioGone = audioReader.isOpen() && audioReader.invalid();
+                    nextInvalid = videoGone || audioGone ? now + std::chrono::seconds(2) : nextInvalid;
+                }
                 std::string why = videoGone || audioGone ? "recreated" : "";
                 if (why.empty())
                 {
@@ -2549,19 +2566,53 @@ void EgressPipeline::run()
                     nextOpen = {};
                 }
             }
+            // No new data for 1 s, or no flow: the source may have moved to or from this host, and
+            // another directory with the same domain id has the live flow. Looks once a second.
+            if (now >= nextLook)
+            {
+                nextLook = now + std::chrono::seconds(1);
+                bool mirror = false;
+                if (wantVideo && openDomain && (!videoReader.isOpen() || watch[0].still(now)))
+                {
+                    if (auto found = domains_(videoRoute.domainId, videoRoute.flowId, openDomain->path(), &mirror))
+                    {
+                        log::info("mxl_flow_moved", {{"channel", config_.id}, {"flow", videoRoute.flowId}, {"path", found->path()}});
+                        sync.reset();
+                        videoReader.close();
+                        openDomain = std::move(found);
+                        videoMirror = mirror;
+                        openReason = "moved";
+                        nextOpen = {};
+                    }
+                }
+                if (wantAudio && openAudioDomain && (!audioReader.isOpen() || watch[1].still(now)))
+                {
+                    if (auto found = domains_(audioRoute.domainId, audioRoute.flowId, openAudioDomain->path(), &mirror))
+                    {
+                        log::info("mxl_flow_moved", {{"channel", config_.id}, {"flow", audioRoute.flowId}, {"path", found->path()}});
+                        sync.reset();
+                        audioReader.close();
+                        openAudioDomain = openDomain && openDomain->path() == found->path() ? openDomain : std::move(found);
+                        audioMirror = mirror;
+                        openReason = "moved";
+                        nextOpen = {};
+                    }
+                }
+            }
             bool const needOpen = (wantVideo && !videoReader.isOpen()) || (wantAudio && !audioReader.isOpen());
             if (needOpen && now >= nextOpen)
             {
                 // Missing flows are retried 5 times a second.
                 nextOpen = now + std::chrono::milliseconds(200);
-                bool mirror = false;
                 if (wantVideo && !openDomain)
                 {
-                    openDomain = domains_(videoRoute.domainId, &mirror);
+                    openDomain = domains_(videoRoute.domainId, videoRoute.flowId, "", &videoMirror);
                 }
                 if (wantAudio && !openAudioDomain)
                 {
-                    openAudioDomain = wantVideo && audioRoute.domainId == videoRoute.domainId ? openDomain : domains_(audioRoute.domainId, &mirror);
+                    bool const shared = wantVideo && audioRoute.domainId == videoRoute.domainId;
+                    openAudioDomain = shared ? openDomain : domains_(audioRoute.domainId, audioRoute.flowId, "", &audioMirror);
+                    audioMirror = shared ? videoMirror : audioMirror;
                 }
                 bool opened = false;
                 if (wantVideo && openDomain && !videoReader.isOpen() && videoReader.open(*openDomain, videoRoute.flowId))

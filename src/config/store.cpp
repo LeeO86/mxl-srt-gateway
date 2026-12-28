@@ -1,9 +1,9 @@
 #include "config/store.hpp"
 
+#include "util/file.hpp"
 #include "util/jsonutil.hpp"
 
 #include <algorithm>
-#include <fstream>
 #include <sstream>
 
 namespace srtgw
@@ -54,20 +54,18 @@ void ConfigStore::persistUnlocked() const
     {
         return;
     }
-    auto const text = configToJson(loaded_, true);
-    auto const path = loaded_.config.configFile;
-    auto const temporary = path + ".tmp";
+    std::string error;
+    auto saved = json::parse(configToJson(loaded_, true), &error);
+    if (loaded_.origin.at("NMOS_HOST_ADDRESS") == ValueOrigin::Default)
     {
-        std::ofstream out(temporary, std::ios::trunc);
-        if (!out)
-        {
-            throw ConfigError("cannot write " + temporary);
-        }
-        out << text << '\n';
+        // Found on this host: the next start, maybe on another one, looks again.
+        saved.get<picojson::object>().erase("NMOS_HOST_ADDRESS");
+        saved.get<picojson::object>().erase("SRTGW_PUBLIC_IP");
     }
-    if (std::rename(temporary.c_str(), path.c_str()) != 0)
+    auto const text = saved.serialize();
+    if (!replaceFile(loaded_.config.configFile, text + "\n", &error))
     {
-        throw ConfigError("cannot replace " + path);
+        throw ConfigError(error);
     }
 }
 
@@ -208,6 +206,14 @@ void ConfigStore::replaceGlobals(std::map<std::string, std::string> const& value
                 restart = true;
             }
             fileValues[key] = it->second;
+        }
+    }
+    for (char const* key : {"NMOS_HOST_ADDRESS", "SRTGW_PUBLIC_IP"})
+    {
+        // Not set by anybody, and not by this change: stays the address found on this host.
+        if (loaded_.origin["NMOS_HOST_ADDRESS"] == ValueOrigin::Default && fileValues[key] == loaded_.config.hostAddress)
+        {
+            fileValues.erase(key);
         }
     }
     std::string channels = "[";

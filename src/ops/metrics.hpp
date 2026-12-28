@@ -54,6 +54,8 @@ struct ProcessMetrics
 {
     double residentBytes = 0;
     double cpuSeconds = 0;
+    bool nmosRegistered = false;
+    bool timingTrusted = false;
     std::vector<ChannelMetrics> channels;
 };
 

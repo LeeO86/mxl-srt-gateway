@@ -2,7 +2,7 @@
 # One egress channel sends SRT to the ingest listener in the same process is
 # not possible for two NMOS nodes, so this file runs two gateway containers.
 services:
-  # The platform's registry image (mxl-poc-platform versions.yml); rhastie/nmos-cpp:latest-amd64
+  # A pinned registry image; rhastie/nmos-cpp:latest-amd64
   # is gone and :latest no longer takes these arguments. Registration 3210, Query 3211.
   registry:
     image: docker.io/gemini2350/nmos-cpp-registry:sha-53481ff@sha256:3c2fa0793ce336e4176487878758efcbd5c61414c5b90433f3758851615f1c91

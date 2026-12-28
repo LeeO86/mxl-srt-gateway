@@ -1,7 +1,9 @@
 #include "ops/metrics.hpp"
 
-#include <fstream>
+#include "version.hpp"
+
 #include <sstream>
+#include <utility>
 
 namespace srtgw
 {
@@ -9,20 +11,50 @@ namespace
 {
 double const kLatencyBounds[] = {0.005, 0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64};
 
-std::string labels(std::string const& id)
+// The text format wants all samples of a metric in one group after its TYPE line.
+class Families
 {
-    return std::string("{channel=\"") + id + "\"}";
-}
+public:
+    std::ostringstream& of(char const* type, std::string const& name)
+    {
+        for (auto& family : families_)
+        {
+            if (family.first == name)
+            {
+                return family.second;
+            }
+        }
+        families_.emplace_back(name, std::ostringstream{});
+        auto& out = families_.back().second;
+        // The default of 6 digits rounds a counter of seconds or bytes above a million.
+        out.precision(15);
+        out << "# TYPE mxl_srt_gateway_" << name << " " << type << "\n";
+        return out;
+    }
 
-void gauge(std::ostringstream& out, char const* name, std::string const& id, double value)
-{
-    out << "mxl_srt_gateway_" << name << labels(id) << " " << value << "\n";
-}
+    void add(char const* type, std::string const& name, std::string const& labels, double value)
+    {
+        of(type, name) << "mxl_srt_gateway_" << name << labels << " " << value << "\n";
+    }
 
-void counter(std::ostringstream& out, char const* name, std::string const& id, std::uint64_t value)
-{
-    out << "mxl_srt_gateway_" << name << labels(id) << " " << value << "\n";
-}
+    void add(char const* type, std::string const& name, std::string const& labels, std::uint64_t value)
+    {
+        of(type, name) << "mxl_srt_gateway_" << name << labels << " " << value << "\n";
+    }
+
+    [[nodiscard]] std::string text() const
+    {
+        std::string all;
+        for (auto const& family : families_)
+        {
+            all += family.second.str();
+        }
+        return all;
+    }
+
+private:
+    std::vector<std::pair<std::string, std::ostringstream>> families_;
+};
 } // namespace
 
 int stateCode(std::string const& name)
@@ -52,58 +84,64 @@ int stateCode(std::string const& name)
 
 std::string renderMetrics(ProcessMetrics const& metrics)
 {
-    std::ostringstream out;
-    out << "# HELP mxl_srt_gateway_channel_state Channel state 0 idle 1 connecting 2 waiting 3 no_signal 4 running 5 error\n";
-    out << "# TYPE mxl_srt_gateway_channel_state gauge\n";
+    Families out;
     for (auto const& channel : metrics.channels)
     {
-        auto const id = channel.id;
-        gauge(out, "channel_state", id, channel.state);
-        gauge(out, "srt_rtt_ms", id, channel.srtRttMs);
-        counter(out, "srt_pkt_loss_total", id, channel.pktLoss);
-        counter(out, "srt_pkt_retrans_total", id, channel.pktRetrans);
-        counter(out, "srt_pkt_drop_total", id, channel.pktDrop);
-        gauge(out, "srt_bitrate_bps", id, channel.bitrateBps);
-        gauge(out, "srt_buffer_ms", id, channel.bufferMs);
-        gauge(out, "srt_connected", id, channel.connected);
-        counter(out, "srt_connect_failures_total", id, channel.connectFailures);
-        counter(out, "video_frames_out_total", id, channel.videoFrames);
-        counter(out, "framesync_repeats_total", id, channel.repeats);
-        counter(out, "framesync_drops_total", id, channel.drops);
-        out << "mxl_srt_gateway_mxl_flow_reopens_total{channel=\"" << id << "\",reason=\"recreated\"} " << channel.flowReopensRecreated << "\n";
-        out << "mxl_srt_gateway_mxl_flow_reopens_total{channel=\"" << id << "\",reason=\"stalled\"} " << channel.flowReopensStalled << "\n";
-        out << "mxl_srt_gateway_av_resyncs_total{channel=\"" << id << "\",essence=\"video\"} " << channel.avResyncsVideo << "\n";
-        out << "mxl_srt_gateway_av_resyncs_total{channel=\"" << id << "\",essence=\"audio\"} " << channel.avResyncsAudio << "\n";
-        out << "mxl_srt_gateway_av_resync_jump_ms{channel=\"" << id << "\",essence=\"video\"} " << channel.avResyncJumpVideoMs << "\n";
-        out << "mxl_srt_gateway_av_resync_jump_ms{channel=\"" << id << "\",essence=\"audio\"} " << channel.avResyncJumpAudioMs << "\n";
-        counter(out, "egress_repeated_frames_total", id, channel.repeatedFrames);
-        counter(out, "egress_slate_frames_total", id, channel.slateFrames);
-        counter(out, "egress_audio_silent_grains_total", id, channel.audioSilentGrains);
-        gauge(out, "audio_drift_ppm", id, channel.audioDriftPpm);
-        gauge(out, "audio_fifo_ms", id, channel.audioFifoMs);
-        counter(out, "ingest_audio_underrun_samples_total", id, channel.audioUnderrunSamples);
-        gauge(out, "audio_hold_ms", id, channel.audioHoldMs);
-        counter(out, "decode_errors_total", id, channel.decodeErrors);
-        gauge(out, "decode_fps", id, channel.decodeFps);
-        gauge(out, "codec_delay_ms", id, channel.codecDelayMs);
-        gauge(out, "encode_fps", id, channel.encodeFps);
-        gauge(out, "failover_active", id, channel.failoverActive);
-        out << "mxl_srt_gateway_codec_info{channel=\"" << id << "\",decoder=\"" << channel.decoder << "\",encoder=\"" << channel.encoder
+        auto const& id = channel.id;
+        auto const only = "{channel=\"" + id + "\"}";
+        auto const with = [&id](char const* label, char const* value) {
+            return "{channel=\"" + id + "\"," + label + "=\"" + value + "\"}";
+        };
+        out.add("gauge", "channel_state", only, static_cast<double>(channel.state));
+        out.add("gauge", "srt_rtt_ms", only, channel.srtRttMs);
+        out.add("counter", "srt_pkt_loss_total", only, channel.pktLoss);
+        out.add("counter", "srt_pkt_retrans_total", only, channel.pktRetrans);
+        out.add("counter", "srt_pkt_drop_total", only, channel.pktDrop);
+        out.add("gauge", "srt_bitrate_bps", only, channel.bitrateBps);
+        out.add("gauge", "srt_buffer_ms", only, channel.bufferMs);
+        out.add("gauge", "srt_connected", only, static_cast<double>(channel.connected));
+        out.add("counter", "srt_connect_failures_total", only, channel.connectFailures);
+        out.add("counter", "video_frames_out_total", only, channel.videoFrames);
+        out.add("counter", "framesync_repeats_total", only, channel.repeats);
+        out.add("counter", "framesync_drops_total", only, channel.drops);
+        out.add("counter", "mxl_flow_reopens_total", with("reason", "recreated"), channel.flowReopensRecreated);
+        out.add("counter", "mxl_flow_reopens_total", with("reason", "stalled"), channel.flowReopensStalled);
+        out.add("counter", "av_resyncs_total", with("essence", "video"), channel.avResyncsVideo);
+        out.add("counter", "av_resyncs_total", with("essence", "audio"), channel.avResyncsAudio);
+        out.add("gauge", "av_resync_jump_ms", with("essence", "video"), channel.avResyncJumpVideoMs);
+        out.add("gauge", "av_resync_jump_ms", with("essence", "audio"), channel.avResyncJumpAudioMs);
+        out.add("counter", "egress_repeated_frames_total", only, channel.repeatedFrames);
+        out.add("counter", "egress_slate_frames_total", only, channel.slateFrames);
+        out.add("counter", "egress_audio_silent_grains_total", only, channel.audioSilentGrains);
+        out.add("gauge", "audio_drift_ppm", only, channel.audioDriftPpm);
+        out.add("gauge", "audio_fifo_ms", only, channel.audioFifoMs);
+        out.add("counter", "ingest_audio_underrun_samples_total", only, channel.audioUnderrunSamples);
+        out.add("gauge", "audio_hold_ms", only, channel.audioHoldMs);
+        out.add("counter", "decode_errors_total", only, channel.decodeErrors);
+        out.add("gauge", "decode_fps", only, channel.decodeFps);
+        out.add("gauge", "codec_delay_ms", only, channel.codecDelayMs);
+        out.add("gauge", "encode_fps", only, channel.encodeFps);
+        out.add("gauge", "failover_active", only, static_cast<double>(channel.failoverActive));
+        out.of("gauge", "codec_info") << "mxl_srt_gateway_codec_info{channel=\"" << id << "\",decoder=\"" << channel.decoder << "\",encoder=\"" << channel.encoder
             << "\",source=\"" << channel.sourceFormat << "\",target=\"" << channel.targetFormat << "\"} 1\n";
+        auto& latency = out.of("histogram", "encode_latency_seconds");
         auto const buckets = channel.encodeLatencyBuckets.size() == 8 ? channel.encodeLatencyBuckets : std::vector<std::uint64_t>(8, 0);
         std::uint64_t cumulative = 0;
         for (std::size_t i = 0; i < 8; ++i)
         {
             cumulative += buckets[i];
-            out << "mxl_srt_gateway_encode_latency_seconds_bucket{channel=\"" << id << "\",le=\"" << kLatencyBounds[i] << "\"} " << cumulative << "\n";
+            latency << "mxl_srt_gateway_encode_latency_seconds_bucket{channel=\"" << id << "\",le=\"" << kLatencyBounds[i] << "\"} " << cumulative << "\n";
         }
-        out << "mxl_srt_gateway_encode_latency_seconds_bucket{channel=\"" << id << "\",le=\"+Inf\"} " << channel.encodeLatencyCount << "\n";
-        out << "mxl_srt_gateway_encode_latency_seconds_sum{channel=\"" << id << "\"} " << channel.encodeLatencySum << "\n";
-        out << "mxl_srt_gateway_encode_latency_seconds_count{channel=\"" << id << "\"} " << channel.encodeLatencyCount << "\n";
+        latency << "mxl_srt_gateway_encode_latency_seconds_bucket{channel=\"" << id << "\",le=\"+Inf\"} " << channel.encodeLatencyCount << "\n";
+        latency << "mxl_srt_gateway_encode_latency_seconds_sum{channel=\"" << id << "\"} " << channel.encodeLatencySum << "\n";
+        latency << "mxl_srt_gateway_encode_latency_seconds_count{channel=\"" << id << "\"} " << channel.encodeLatencyCount << "\n";
     }
-    out << "mxl_srt_gateway_process_resident_bytes " << metrics.residentBytes << "\n";
-    out << "mxl_srt_gateway_process_cpu_seconds " << metrics.cpuSeconds << "\n";
-    return out.str();
+    out.add("gauge", "nmos_registered", "", metrics.nmosRegistered ? 1.0 : 0.0);
+    out.add("gauge", "timing_trusted", "", metrics.timingTrusted ? 1.0 : 0.0);
+    out.add("gauge", "build_info", std::string("{version=\"") + kVersion + "\",mxl=\"" + kMxlRef + "\"}", 1.0);
+    out.add("gauge", "process_resident_bytes", "", metrics.residentBytes);
+    out.add("counter", "process_cpu_seconds", "", metrics.cpuSeconds);
+    return "# HELP mxl_srt_gateway_channel_state Channel state 0 idle 1 connecting 2 waiting 3 no_signal 4 running 5 error\n" + out.text();
 }
 
 std::string videoCodecHw(std::string const& decoder, std::string const& encoder)
