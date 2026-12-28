@@ -80,16 +80,26 @@ int main()
         ChannelManager channels(store);
         channels.start();
         NmosNode nmos(store, channels);
+        // A port that cannot be bound, with the channels running: exit 75. The SRT links are closed
+        // first, as on a signal; without that the threads that wait for a peer never ended.
+        auto const giveUp = [&] {
+            interruptSrt();
+            channels.stop();
+            nmos.stop();
+            cleanupSrt();
+            std::cout.flush();
+            std::cerr.flush();
+            std::fflush(nullptr);
+            std::_Exit(75);
+        };
         try
         {
             nmos.start();
         }
         catch (std::exception const& ex)
         {
-            // Mostly a port that cannot be bound: exit 75 like the web port.
             log::error("nmos_start_failed", {{"port", std::to_string(store.config().nmosPort)}, {"error", ex.what()}});
-            channels.stop();
-            return 75;
+            giveUp();
         }
         Api api(store, channels, [&nmos] { return nmos.summary(); }, [&nmos] { return nmos.registered(); },
             [&nmos] { return nmos.registeredOnce(); });
@@ -101,7 +111,7 @@ int main()
         if (!server.start(store.config().webPort))
         {
             log::error("web_bind_failed", {{"port", std::to_string(store.config().webPort)}});
-            return 75;
+            giveUp();
         }
         log::info("web_listening", {{"port", std::to_string(server.port())}});
         std::atomic<bool> run{true};

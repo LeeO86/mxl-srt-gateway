@@ -278,7 +278,7 @@ Class: **gateway** (SRT to and from MXL), permanent or per production.
 | MF-REL-2 | met | CHANGELOG |
 | MF-REL-3 | met | `container.yaml` |
 | MF-REL-4 | gap | the release image is built by CI and runs the unit tests, but the integration tests run in another workflow that does not block it |
-| MF-REL-5 | met | `ci.sh`, `readiness.sh`, `shutdown.sh`, `nmos_state.sh`. The removal of the own domain is a unit test |
+| MF-REL-5 | met | `ci.sh`, `readiness.sh`, `shutdown.sh`, `nmos_state.sh`. The removal of the own domain: unit test, `shutdown.sh` and `overlap.sh` |
 | MF-REL-6 | met | README, CHANGELOG, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `deploy/` |
 | MF-REL-7 | met | examples use `example` names; test addresses are private ranges |
 | MF-REL-8 | gap | the release has the CHANGELOG section, digest and manifests; MXL commit and "what was tested" are not a fixed part |
