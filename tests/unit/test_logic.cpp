@@ -33,7 +33,9 @@
 #include <thread>
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -215,6 +217,14 @@ TEST_CASE("output domain files are not overwritten and cleanup stays inside the 
     CHECK_FALSE(removeOwnDomain(path.string(), "11111111-1111-4111-8111-111111111111"));
     CHECK(std::filesystem::exists(path / "other" / "domain_def.json"));
     std::filesystem::remove(path / "other" / "domain_def.json");
+    // Another process writes a flow: MXL writers hold a shared lock on its data file.
+    std::filesystem::create_directory(path / "a.mxl-flow");
+    std::ofstream(path / "a.mxl-flow" / "data") << "x";
+    int const writer = ::open((path / "a.mxl-flow" / "data").c_str(), O_RDONLY);
+    REQUIRE(::flock(writer, LOCK_SH) == 0);
+    CHECK_FALSE(removeOwnDomain(path.string(), "11111111-1111-4111-8111-111111111111"));
+    CHECK(std::filesystem::exists(path / "domain_def.json"));
+    ::close(writer);
     CHECK(removeOwnDomain(path.string(), "11111111-1111-4111-8111-111111111111"));
     CHECK_FALSE(std::filesystem::exists(path));
     CHECK_FALSE(removeOwnDomain("/", "11111111-1111-4111-8111-111111111111"));

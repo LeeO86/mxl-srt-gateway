@@ -358,6 +358,15 @@ void ChannelManager::supervise()
     while (!stop_.load())
     {
         auto const config = store_.config();
+        // Another gateway with the same settings that stopped may have removed the domain while no flow
+        // was written in it: back before the next flow is made.
+        std::error_code ec;
+        if (output_ && !std::filesystem::exists(output_->path() + "/domain_def.json", ec) && !ec)
+        {
+            std::string error;
+            bool const restored = ensureOutputDomain(output_->path(), output_->id(), config.historyDurationNs, &error);
+            log::warn("output_domain_lost", {{"path", output_->path()}, {"restored", restored ? "true" : "false"}, {"error", error}});
+        }
         std::map<std::string, ChannelConfig> wanted;
         for (auto const& channel : config.channels)
         {

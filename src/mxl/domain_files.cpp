@@ -8,7 +8,10 @@
 #include <fstream>
 #include <sstream>
 
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace srtgw
 {
@@ -24,6 +27,32 @@ std::string readText(std::filesystem::path const& path)
     std::stringstream buffer;
     buffer << in.rdbuf();
     return buffer.str();
+}
+
+// True when a process has a flow of this domain open for writing: MXL writers hold a shared lock on
+// the flow's data file, readers none (mxlGarbageCollectFlows tests the same way).
+bool hasActiveWriter(std::string const& domainPath)
+{
+    std::error_code ec;
+    for (auto const& entry : std::filesystem::directory_iterator(domainPath, ec))
+    {
+        if (entry.path().extension() != ".mxl-flow")
+        {
+            continue;
+        }
+        int const fd = ::open((entry.path() / "data").c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0)
+        {
+            continue;
+        }
+        bool const active = ::flock(fd, LOCK_EX | LOCK_NB) != 0;
+        ::close(fd);
+        if (active)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 void writeText(std::filesystem::path const& path, std::string const& text)
@@ -102,6 +131,13 @@ bool removeOwnDomain(std::string const& path, std::string const& id)
             log::error("mxl_domain_cleanup_refused", {{"path", path}, {"other_domain", entry.path().string()}});
             return false;
         }
+    }
+    if (hasActiveWriter(path))
+    {
+        // Our own writers are closed: another process with the same ids, its replacement that started
+        // before this one ended, writes here.
+        log::warn("domain_cleanup_skipped", {{"path", path}, {"reason", "another process writes a flow in it"}});
+        return false;
     }
     std::filesystem::remove_all(path, ec);
     if (ec)
