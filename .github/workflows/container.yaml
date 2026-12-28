@@ -1,8 +1,8 @@
 name: Container
 
-# main -> nightly-dev + git-<sha7>; a vX.Y.Z tag -> X.Y.Z / X.Y / X, then the GitHub release with the
-# CHANGELOG section, the image digest and the deploy manifests. Tags are never moved. A pull request
-# only builds.
+# main -> nightly-dev + git-<sha7>; a vX.Y.Z tag -> all tests of ci.yaml, then the image X.Y.Z, then the
+# GitHub release with the CHANGELOG section, the image digest and the deploy manifests. A release tag
+# is never moved, and there is no moving X.Y or X. A pull request only builds.
 on:
   push:
     branches: [main]
@@ -19,7 +19,16 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  tests:
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/ci.yaml
+    permissions:
+      contents: read
+
   build-and-push:
+    # Without a tag the tests are skipped here (they run as their own workflow).
+    needs: tests
+    if: ${{ !cancelled() && (needs.tests.result == 'success' || !startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -81,8 +90,6 @@ jobs:
           images: ${{ steps.image.outputs.name }}
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
             type=raw,value=nightly-dev,enable=${{ github.ref == 'refs/heads/main' }}
             type=sha,prefix=git-,format=short
           flavor: |
@@ -107,7 +114,8 @@ jobs:
           cache-to: type=gha,mode=max
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Named explicitly: with an own condition above, the default one would also look at skipped jobs.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build-and-push.result == 'success' }}
     needs: build-and-push
     runs-on: ubuntu-24.04
     permissions:

@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # container.yaml runs these tests before it builds a release image.
+  workflow_call:
 
 jobs:
   build-and-test:
@@ -120,6 +122,15 @@ jobs:
 
       - name: Readiness and a lost registry
         run: tests/integration/readiness.sh ./build/mxl-srt-gateway
+
+      - name: NMOS switches senders off and on
+        run: tests/integration/sender_switch.sh ./build/mxl-srt-gateway
+
+      - name: Wrong settings end the start
+        run: tests/integration/start_errors.sh ./build/mxl-srt-gateway
+
+      - name: Liveness and a stalled media thread
+        run: tests/integration/liveness.sh ./build/mxl-srt-gateway
 
       - name: Shutdown
         run: tests/integration/shutdown.sh ./build/mxl-srt-gateway
