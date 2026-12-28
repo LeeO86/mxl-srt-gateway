@@ -34,8 +34,10 @@ public:
     [[nodiscard]] FlowRoute route(std::string const& id, bool video) const;
     // The NMOS senders of an ingest channel: output 0 is the video, 1 the first audio output.
     // Switched off, its flow is not written; the SRT input stays. Kept in senders.json.
-    void setSender(std::string const& id, std::size_t output, bool on);
-    [[nodiscard]] bool senderOn(ChannelConfig const& channel, std::size_t output) const;
+    // `client` is who asked for it, for the log.
+    void setSender(std::string const& id, std::size_t output, bool on, std::string const& client);
+    // Not switched off; its flow is written while the channel runs.
+    [[nodiscard]] bool senderWanted(std::string const& id, std::size_t output) const;
     // What NMOS has set: the routes of the receivers and the senders switched off, for the export.
     [[nodiscard]] picojson::value connections() const;
     // Why the "connections" of an exported document cannot be used; empty when they can.

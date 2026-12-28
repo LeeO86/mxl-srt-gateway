@@ -125,6 +125,9 @@ try:
     req(f"{WEB}/api/v1/config/import", "POST", saved)
     assert export()["connections"] == changed, export()["connections"]
     assert "connections" not in json.load(open(f"{work}/config.json")), "connections in the saved file"
+    # Only the whole parameter counts.
+    req(f"{WEB}/api/v1/config/import?connections=10", "POST", saved)
+    assert export()["connections"] == changed, export()["connections"]
     print("import leaves the connections alone ok")
 
     # A wrong document changes nothing, also not its settings.

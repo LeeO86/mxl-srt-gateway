@@ -57,6 +57,16 @@ void Api::setIndex(std::string html)
     }
 }
 
+namespace
+{
+// ?key=1 or ?key=true, as a whole parameter.
+bool queryFlag(std::string const& query, std::string const& key)
+{
+    auto const all = "&" + query + "&";
+    return all.find("&" + key + "=1&") != std::string::npos || all.find("&" + key + "=true&") != std::string::npos;
+}
+} // namespace
+
 HttpResponse Api::handle(HttpRequest const& request) const
 {
     try
@@ -153,7 +163,7 @@ HttpResponse Api::handle(HttpRequest const& request) const
             }
             if (path.size() == 4 && path[2] == "config" && path[3] == "export" && request.method == "GET")
             {
-                bool const secrets = request.query.find("secrets=1") != std::string::npos || request.query.find("secrets=true") != std::string::npos;
+                bool const secrets = queryFlag(request.query, "secrets");
                 if (request.query.find("format=env") != std::string::npos)
                 {
                     return text(200, configToEnv(store_.config()), "text/plain; charset=utf-8");
@@ -166,7 +176,7 @@ HttpResponse Api::handle(HttpRequest const& request) const
             }
             if (path.size() == 4 && path[2] == "config" && path[3] == "import" && request.method == "POST")
             {
-                bool const connections = request.query.find("connections=1") != std::string::npos || request.query.find("connections=true") != std::string::npos;
+                bool const connections = queryFlag(request.query, "connections");
                 std::string error;
                 auto const document = connections ? json::parse(request.body, &error) : picojson::value();
                 if (auto const wrong = connections ? ChannelManager::checkConnections(document) : ""; !wrong.empty())
@@ -255,7 +265,7 @@ HttpResponse Api::handle(HttpRequest const& request) const
                 if (path.size() == 5 && path[4] == "peer-url" && request.method == "GET")
                 {
                     // Like the config export: the passphrase only on an explicit ?secrets=1.
-                    bool const secrets = request.query.find("secrets=1") != std::string::npos || request.query.find("secrets=true") != std::string::npos;
+                    bool const secrets = queryFlag(request.query, "secrets");
                     auto const config = store_.config();
                     for (auto const& channel : config.channels)
                     {

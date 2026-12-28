@@ -5,6 +5,7 @@
 #include "srt/access.hpp"
 
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -180,6 +181,8 @@ std::vector<std::string> globalKeys();
 void validateConfig(Config const& config);
 // The labels more than one channel has, with those channels' ids.
 std::map<std::string, std::vector<std::string>> duplicateLabels(Config const& config);
+// The channels with a passphrase that SRT does not take (it needs 10 to 79 characters).
+std::set<std::string> badPassphrases(Config const& config);
 std::string assignListenerPort(Config const& config, ChannelConfig const& channel);
 
 AccessPolicy policyFor(SrtEndpointConfig const& endpoint);

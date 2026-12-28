@@ -15,8 +15,9 @@ One process serves many channels. A failing channel does not stop the others.
 The MXL side is a normal NMOS node (IS-04 / IS-05, BCP-007-03). The SRT side is
 configured in the UI, the REST API or `SRTGW_CONFIG_FILE`.
 
-The container image links libx264 and libx265, so the image is
-**GPL-2.0-or-later**. The gateway sources in this repository stay MIT. See
+The gateway's own source code is **MIT** (`LICENSE`). The container image ships it
+linked with an FFmpeg that is built with GPL parts (libx264, libx265) and with
+`--enable-version3`, so the program in the image is under **GPL-3.0-or-later**. See
 `THIRD_PARTY_NOTICES.md`, and `THIRD_PARTY_LICENSES.md` for everything the image
 ships (its own list and the licence texts are in `/usr/share/doc/` of the image).
 
@@ -89,6 +90,8 @@ State the process writes (the config file when `SRTGW_CONFIG_FILE` points
 there, `routes.json` for the IS-05 connections of the receivers and `senders.json`
 for the senders that NMOS switched off) lives under `STATE_DIR`
 (default `/config`). Mount that directory if it must survive a restart.
+SRT takes a passphrase of 10 to 79 characters and ignores another one: that link is **not
+encrypted**. The gateway accepts it, but warns in the log (`srt_passphrase_length`) and in the UI.
 Passphrases are stored in the config file in plain text, because that file is
 the secret; they are never logged and are omitted from the API unless
 `GET /api/v1/config/export?secrets=1` or `GET /api/v1/channels/:id/peer-url?secrets=1`.
@@ -102,7 +105,7 @@ the secret; they are never logged and are omitted from the API unless
 | `MXL_DOMAIN_SCAN_PATH` | `/Volumes/mxl` | parent of every domain directory, mirrors included |
 | `MXL_OUTPUT_DOMAIN_DIR` | `/Volumes/mxl/srtgw-<seed>` | this function's domain, created if missing |
 | `MXL_OUTPUT_DOMAIN_ID` | UUIDv5 from `NMOS_SEED` | stable domain id. An existing `domain_def.json` with a different id is not overwritten: exit 78 when this id was set, 75 when it is the default |
-| `MXL_HISTORY_DURATION_MS` | `1000` | `history_duration` written when this process creates `options.json`. `MXL_HISTORY_DURATION_NS` (in ns, the name the other media functions use) and `SRTGW_HISTORY_DURATION_NS` (the old name) are the same setting; names set in the environment must agree, otherwise exit 78 |
+| `MXL_HISTORY_DURATION_MS` | `1000` | `history_duration` written when this process creates `options.json`; a whole number above 0. `MXL_HISTORY_DURATION_NS` (in ns, the name the other media functions use) and `SRTGW_HISTORY_DURATION_NS` (the old name) are the same setting; names set in the environment must agree, otherwise exit 78 |
 | `MXL_CLEANUP_ON_EXIT` | `false` | on SIGTERM, delete only this function's output domain directory (not when another domain is inside it or another process still writes a flow in it) |
 | `STATE_DIR` | `/config` | writable state directory |
 | `SHUTDOWN_TIMEOUT_S` | `10` | bound on SIGTERM work |
@@ -321,8 +324,10 @@ connected, its status stays visible, the other senders of the channel go on, and
 sender stays in the NMOS registry with its flow id. `master_enable: true` writes the
 same flow id again, with the first grain within a second. The state survives a restart
 (`STATE_DIR/senders.json`) and does not change `/readyz`. The channel status has it in
-`senders`, the UI shows the sender as "off by NMOS". A stopped channel refuses
-`master_enable: true` (400): start the channel first.
+`senders`, the UI shows the sender as "off by NMOS". While a channel is stopped its
+senders are not active; `master_enable: true` is refused then (400, start the channel
+first), `false` is kept for its next start. The log has `sender_enabled` and
+`sender_disabled` with the address of the client.
 
 Shared memory per ingest and second of history (`MXL_HISTORY_DURATION_MS`): video
 5.5 MB per 1080-line frame, about 280 MB at 1080p50; audio about 0.4 MB per

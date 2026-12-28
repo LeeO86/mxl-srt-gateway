@@ -88,7 +88,7 @@ SCTE-35, subtitles/teletext, HDR, ST 2110, RTMP/RIST/WebRTC, recording.
   the driver to compile them), libx264, libx265 (optional), libsoxr (unused since 1.3.1: the
   ingest resamples with libswresample's own engine, see 5.4). Record the
   configure line in `IMPLEMENTATION_PLAN.md`. Licensing: an image containing
-  libx264/libx265 is GPL; document that in the README and `THIRD_PARTY_NOTICES.md`.
+  libx264/libx265 is GPL (3.0 or later with FFmpeg's `--enable-version3`); document that in the README and `THIRD_PARTY_NOTICES.md`.
 - CUDA runtime linked statically, as in mxl-multiviewer; the image MUST start on a
   host without a GPU and fall back to CPU.
 - Web UI: Vue 3 SPA embedded in the binary, no CDN.
@@ -118,7 +118,10 @@ Repository layout as the siblings (`.github/workflows`, `cmake`, `deploy`,
   id; `true` opens a writer for the same id, first grain within 1 s. An activation without
   `master_enable` changes nothing. Staged, active and the IS-04 subscription agree.
   `STATE_DIR/senders.json` keeps the senders that are off (`{"off":{"<channel>":["video",
-  "audio 1"]}}`). A stopped channel refuses `true` with 400.
+  "audio 1"]}}`). A stopped channel refuses `true` with 400 and keeps `false` for its next
+  start; the staged `master_enable` is what the controller wants, `active` what is written.
+  Flows are opened and removed outside the clock thread (`IngestWriters`), so switching a
+  large video does not hold up the audio of the channel.
 - **Egress channel** → one video receiver and one audio receiver (grouped).
   Activation is accepted even if the domain or flow is not on disk yet (`waiting`,
   retry with backoff); the IS-04 `subscription` is updated on every activation.

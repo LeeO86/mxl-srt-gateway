@@ -86,6 +86,26 @@ TEST_CASE("an alias in the environment beats the file")
     CHECK(loadFromSources(file, "", {}).config.hostAddress == "10.1.1.1");
 }
 
+TEST_CASE("a passphrase that SRT does not take is found")
+{
+    auto const channels = [](std::size_t length) {
+        return loadFromSources({}, R"([{"id":"a","srt":{"local_port":9001,"passphrase":")" + std::string(length, 'x') + R"("}}])", {{"NMOS_HOST_ADDRESS", "10.1.2.3"}}).config;
+    };
+    for (std::size_t const length : {1, 8, 9, 80})
+    {
+        CHECK_MESSAGE(badPassphrases(channels(length)) == std::set<std::string>{"a"}, length);
+    }
+    for (std::size_t const length : {0, 10, 79})
+    {
+        CHECK_MESSAGE(badPassphrases(channels(length)).empty(), length);
+    }
+    auto config = channels(10);
+    config.channels[0].backup.endpoint.passphrase = "12345678";
+    CHECK(badPassphrases(config).empty());
+    config.channels[0].backup.enabled = true;
+    CHECK(badPassphrases(config).size() == 1);
+}
+
 TEST_CASE("the exports have every setting")
 {
     auto const loaded = loadFromSources({}, "", {{"SRT_PEER_URL_HOST", "edge.example"}, {"NMOS_TAGS", R"({"a":["b"]})"}});
@@ -408,7 +428,14 @@ TEST_CASE("the history duration has three names that must agree in the environme
         doctest::Contains("MXL_HISTORY_DURATION_NS and MXL_HISTORY_DURATION_MS"), ConfigError);
     CHECK_THROWS_AS(load({}, {{"MXL_HISTORY_DURATION_MS", "300"}, {"SRTGW_HISTORY_DURATION_NS", "200000000"}}), ConfigError);
     CHECK_THROWS_WITH_AS(load({}, {{"MXL_HISTORY_DURATION_NS", "200ms"}}), doctest::Contains("MXL_HISTORY_DURATION_NS"), ConfigError);
-    CHECK_THROWS_AS(load({}, {{"MXL_HISTORY_DURATION_MS", "0"}}), ConfigError);
+    for (char const* harmless : {"300 ", " 300", "+300", "300\n"})
+    {
+        CHECK_MESSAGE(load({}, {{"MXL_HISTORY_DURATION_MS", harmless}}).config.historyDurationNs == 300000000, harmless);
+    }
+    for (char const* wrong : {"0", "-1", "+-1", "+", " ", "1000.5", "1000ms", "1 000"})
+    {
+        CHECK_THROWS_AS_MESSAGE(load({}, {{"MXL_HISTORY_DURATION_MS", wrong}}), ConfigError, wrong);
+    }
     // A saved file has both old names; editing the first one is enough.
     std::map<std::string, std::string> const saved = {{"MXL_HISTORY_DURATION_MS", "500"}, {"SRTGW_HISTORY_DURATION_NS", "1000000000"}};
     CHECK(load(saved, {}).config.historyDurationNs == 500000000);

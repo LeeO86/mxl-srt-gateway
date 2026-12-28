@@ -32,6 +32,7 @@ start 78 "MXL_HISTORY_DURATION_NS and MXL_HISTORY_DURATION_MS" "$OUT" MXL_HISTOR
 start 78 "belongs to another domain.*$OTHER" "MXL_OUTPUT_DOMAIN_DIR=$WORK/mxl/other" MXL_OUTPUT_DOMAIN_ID=$OWN MXL_CLEANUP_ON_EXIT=true
 # Without a configured id it cannot start either, as before.
 start 75 "refusing to overwrite" "MXL_OUTPUT_DOMAIN_DIR=$WORK/mxl/other" MXL_CLEANUP_ON_EXIT=true
+start 78 MXL_HISTORY_DURATION_MS "$OUT" MXL_HISTORY_DURATION_MS=1000.5
 [ "$(ls "$WORK/mxl/other")" = domain_def.json ] && grep -q "$OTHER" "$WORK/mxl/other/domain_def.json"
 [ ! -e "$WORK/mxl/out" ]
 echo "start errors ok"

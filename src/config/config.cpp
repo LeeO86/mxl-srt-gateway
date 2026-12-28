@@ -48,9 +48,17 @@ bool yesNo(std::string const& key, std::string const& text, std::string* error)
 // A history duration in ns: the value of `key` times `unitNs`.
 std::int64_t historyNs(std::string const& key, std::string const& text, std::int64_t unitNs, std::string* error)
 {
+    // Spaces around it and a leading + are harmless.
+    auto const first = text.find_first_not_of(" \t");
+    auto const last = text.find_last_not_of(" \t\r\n");
+    auto number = first == std::string::npos || last == std::string::npos || last < first ? std::string{} : text.substr(first, last - first + 1);
+    if (number.size() > 1 && number[0] == '+' && number[1] != '-')
+    {
+        number.erase(0, 1);
+    }
     long long value = 0;
-    auto const [end, code] = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (code != std::errc{} || end != text.data() + text.size() || value <= 0 || value > INT64_MAX / unitNs)
+    auto const [end, code] = std::from_chars(number.data(), number.data() + number.size(), value);
+    if (code != std::errc{} || end != number.data() + number.size() || value <= 0 || value > INT64_MAX / unitNs)
     {
         *error += key + " is not a positive integer; ";
         return 1000000000;
@@ -553,6 +561,20 @@ std::map<std::string, std::vector<std::string>> duplicateLabels(Config const& co
     }
     std::erase_if(labels, [](auto const& item) { return item.second.size() < 2; });
     return labels;
+}
+
+std::set<std::string> badPassphrases(Config const& config)
+{
+    auto const bad = [](SrtEndpointConfig const& srt) { return !srt.passphrase.empty() && (srt.passphrase.size() < 10 || srt.passphrase.size() > 79); };
+    std::set<std::string> channels;
+    for (auto const& channel : config.channels)
+    {
+        if (bad(channel.srt) || (channel.backup.enabled && bad(channel.backup.endpoint)))
+        {
+            channels.insert(channel.id);
+        }
+    }
+    return channels;
 }
 
 std::string assignListenerPort(Config const& config, ChannelConfig const& channel)
