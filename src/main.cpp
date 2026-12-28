@@ -76,6 +76,12 @@ int main()
         {
             log::error("tai_offset_wrong", {{"detail", "CLOCK_TAI is not 37 s ahead of UTC on this host; the timing does not match other hosts"}});
         }
+        auto const otherId = otherDomainId(loaded.config.mxlOutputDomainDir, loaded.config.mxlOutputDomainId);
+        if (loaded.origin["MXL_OUTPUT_DOMAIN_ID"] != ValueOrigin::Default && !otherId.empty())
+        {
+            throw ConfigError("MXL_OUTPUT_DOMAIN_DIR " + loaded.config.mxlOutputDomainDir + " belongs to another domain: its domain_def.json has the id " + otherId +
+                              ", MXL_OUTPUT_DOMAIN_ID is " + loaded.config.mxlOutputDomainId);
+        }
         ConfigStore store(std::move(loaded));
         ChannelManager channels(store);
         channels.start();

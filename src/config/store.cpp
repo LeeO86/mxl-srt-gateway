@@ -4,6 +4,7 @@
 #include "util/jsonutil.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <sstream>
 
 namespace srtgw
@@ -234,7 +235,11 @@ void ConfigStore::replaceGlobals(std::map<std::string, std::string> const& value
     reloaded.restartRequired = restart;
     if (values.count("LOG_LEVEL") != 0)
     {
-        reloaded.config.logLevel = values.at("LOG_LEVEL");
+        // Also when the environment has one: applies until the restart.
+        auto level = values.at("LOG_LEVEL");
+        std::transform(level.begin(), level.end(), level.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        reloaded.config.logLevel = level;
+        validateConfig(reloaded.config);
     }
     loaded_ = std::move(reloaded);
     persistUnlocked();

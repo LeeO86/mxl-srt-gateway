@@ -7,6 +7,8 @@
 #include "version.hpp"
 
 #include <algorithm>
+#include <charconv>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -28,10 +30,32 @@ std::string lower(std::string text)
     return text;
 }
 
-bool truthy(std::string const& text)
+// A yes/no setting; empty (only possible in the file) is no.
+bool yesNo(std::string const& key, std::string const& text, std::string* error)
 {
     auto const value = lower(text);
-    return value == "1" || value == "true" || value == "yes" || value == "on";
+    if (value == "1" || value == "true" || value == "yes" || value == "on")
+    {
+        return true;
+    }
+    if (!value.empty() && value != "0" && value != "false" && value != "no" && value != "off")
+    {
+        *error += key + " must be true/false, 1/0, yes/no or on/off; ";
+    }
+    return false;
+}
+
+// A history duration in ns: the value of `key` times `unitNs`.
+std::int64_t historyNs(std::string const& key, std::string const& text, std::int64_t unitNs, std::string* error)
+{
+    long long value = 0;
+    auto const [end, code] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (code != std::errc{} || end != text.data() + text.size() || value <= 0 || value > INT64_MAX / unitNs)
+    {
+        *error += key + " is not a positive integer; ";
+        return 1000000000;
+    }
+    return value * unitNs;
 }
 
 int envInt(std::map<std::string, std::string> const& values, std::string const& key, int fallback, std::string* error)
@@ -317,7 +341,7 @@ std::vector<std::string> globalKeys()
 {
     return {"HOST_ID", "MXL_DOMAIN_SCAN_PATH", "MXL_OUTPUT_DOMAIN_DIR", "MXL_OUTPUT_DOMAIN_ID", "DECODER", "ENCODER", "SRT_PORT_RANGE",
         "NMOS_REGISTRY_ADDRESS", "NMOS_REGISTRY_PORT", "NMOS_QUERY_ADDRESS", "NMOS_QUERY_PORT", "NMOS_DNS_SD", "NMOS_PORT", "NMOS_SEED",
-        "NMOS_LABEL", "NMOS_TAGS", "WEB_PORT", "LOG_LEVEL", "NMOS_HOST_ADDRESS", "SRTGW_PUBLIC_IP", "MXL_HISTORY_DURATION_MS",
+        "NMOS_LABEL", "NMOS_TAGS", "WEB_PORT", "LOG_LEVEL", "NMOS_HOST_ADDRESS", "SRTGW_PUBLIC_IP", "MXL_HISTORY_DURATION_NS", "MXL_HISTORY_DURATION_MS",
         "SRTGW_HISTORY_DURATION_NS", "SRT_PEER_URL_HOST", "STATE_DIR", "SHUTDOWN_TIMEOUT_S", "MXL_CLEANUP_ON_EXIT", "WIDGET_FRAME_ANCESTORS"};
 }
 
@@ -520,6 +544,17 @@ void validateConfig(Config const& config)
     }
 }
 
+std::map<std::string, std::vector<std::string>> duplicateLabels(Config const& config)
+{
+    std::map<std::string, std::vector<std::string>> labels;
+    for (auto const& channel : config.channels)
+    {
+        labels[channel.label].push_back(channel.id);
+    }
+    std::erase_if(labels, [](auto const& item) { return item.second.size() < 2; });
+    return labels;
+}
+
 std::string assignListenerPort(Config const& config, ChannelConfig const& channel)
 {
     if (channel.srt.mode == "caller" || channel.srt.localPort != 0)
@@ -591,7 +626,7 @@ LoadedConfig loadFromSources(std::map<std::string, std::string> const& fileValue
         loaded.config.nmosQueryPort = loaded.config.nmosRegistryPort + 1;
         loaded.origin["NMOS_QUERY_PORT"] = ValueOrigin::Default;
     }
-    loaded.config.nmosDnsSd = truthy(take("NMOS_DNS_SD", "false"));
+    loaded.config.nmosDnsSd = yesNo("NMOS_DNS_SD", take("NMOS_DNS_SD", "false"), &error);
     loaded.config.nmosPort = envInt({{"NMOS_PORT", take("NMOS_PORT", "3272")}}, "NMOS_PORT", 3272, &error);
     loaded.config.nmosSeed = take("NMOS_SEED", loaded.config.hostId + "-srtgw");
     loaded.config.nmosLabel = take("NMOS_LABEL", "");
@@ -632,7 +667,7 @@ LoadedConfig loadFromSources(std::map<std::string, std::string> const& fileValue
     loaded.config.logLevel = lower(take("LOG_LEVEL", "info"));
     loaded.config.stateDir = take("STATE_DIR", "/config");
     loaded.config.shutdownTimeoutS = envInt({{"SHUTDOWN_TIMEOUT_S", take("SHUTDOWN_TIMEOUT_S", "10")}}, "SHUTDOWN_TIMEOUT_S", 10, &error);
-    loaded.config.cleanupOnExit = truthy(take("MXL_CLEANUP_ON_EXIT", "false"));
+    loaded.config.cleanupOnExit = yesNo("MXL_CLEANUP_ON_EXIT", take("MXL_CLEANUP_ON_EXIT", "false"), &error);
     // An alias in the environment beats the file, which has both names once it was saved.
     auto const hostSet = envValues.count("NMOS_HOST_ADDRESS") != 0 ||
                          (fileValues.count("NMOS_HOST_ADDRESS") != 0 && envValues.count("SRTGW_PUBLIC_IP") == 0);
@@ -665,29 +700,41 @@ LoadedConfig loadFromSources(std::map<std::string, std::string> const& fileValue
     {
         error += "SRT_PEER_URL_HOST must be a host name or an IP address; ";
     }
-    auto const historyMsSet = envValues.count("MXL_HISTORY_DURATION_MS") != 0 ||
-                              (fileValues.count("MXL_HISTORY_DURATION_MS") != 0 && envValues.count("SRTGW_HISTORY_DURATION_NS") == 0);
-    auto const historyNsSet = envValues.count("SRTGW_HISTORY_DURATION_NS") != 0 || fileValues.count("SRTGW_HISTORY_DURATION_NS") != 0;
-    try
+    // One setting with three names. In the environment they must agree. The saved file has the last
+    // two, so there the first one present counts, and a name in the environment beats the file.
+    struct HistoryName
     {
-        if (historyMsSet)
-        {
-            loaded.config.historyDurationNs = std::stoll(take("MXL_HISTORY_DURATION_MS", "1000")) * 1000000LL;
-        }
-        else if (historyNsSet)
-        {
-            loaded.config.historyDurationNs = std::stoll(take("SRTGW_HISTORY_DURATION_NS", "1000000000"));
-            loaded.origin["MXL_HISTORY_DURATION_MS"] = loaded.origin["SRTGW_HISTORY_DURATION_NS"];
-        }
-        else
-        {
-            loaded.config.historyDurationNs = 1000000000;
-            loaded.origin["MXL_HISTORY_DURATION_MS"] = ValueOrigin::Default;
-        }
-    }
-    catch (...)
+        char const* key;
+        std::int64_t unitNs;
+    };
+    HistoryName const historyNames[] = {{"MXL_HISTORY_DURATION_NS", 1}, {"MXL_HISTORY_DURATION_MS", 1000000}, {"SRTGW_HISTORY_DURATION_NS", 1}};
+    loaded.origin["MXL_HISTORY_DURATION_MS"] = ValueOrigin::Default;
+    for (auto const* source : {&envValues, &fileValues})
     {
-        error += "MXL_HISTORY_DURATION_MS / SRTGW_HISTORY_DURATION_NS is not an integer; ";
+        std::string used;
+        for (auto const& name : historyNames)
+        {
+            auto const it = source->find(name.key);
+            if (it == source->end() || (!used.empty() && source == &fileValues))
+            {
+                continue;
+            }
+            auto const value = historyNs(name.key, it->second, name.unitNs, &error);
+            if (!used.empty() && value != loaded.config.historyDurationNs)
+            {
+                error += used + " and " + name.key + " are the same setting and differ; ";
+                continue;
+            }
+            loaded.config.historyDurationNs = value;
+            used = used.empty() ? name.key : used;
+        }
+        if (!used.empty())
+        {
+            auto const origin = source == &envValues ? ValueOrigin::Env : ValueOrigin::File;
+            loaded.origin[used] = origin;
+            loaded.origin["MXL_HISTORY_DURATION_MS"] = origin;
+            break;
+        }
     }
     auto const range = take("SRT_PORT_RANGE", "9000-9099");
     parsePortRange(range, &loaded.config.srtPortMin, &loaded.config.srtPortMax, &error);

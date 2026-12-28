@@ -65,6 +65,19 @@ void writeText(std::filesystem::path const& path, std::string const& text)
 }
 } // namespace
 
+std::string otherDomainId(std::string const& path, std::string const& id)
+{
+    auto const def = std::filesystem::path(path) / "domain_def.json";
+    std::error_code ec;
+    if (!std::filesystem::exists(def, ec))
+    {
+        return {};
+    }
+    std::string parseError;
+    auto const existing = json::fieldString(json::parse(readText(def), &parseError), "id", "");
+    return existing == id ? "" : (existing.empty() ? "?" : existing);
+}
+
 bool ensureOutputDomain(std::string const& path, std::string const& id, std::int64_t historyNs, std::string* error)
 {
     std::error_code ec;
