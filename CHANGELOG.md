@@ -1,46 +1,48 @@
 # Changelog
 
-## [Unreleased]
+## 1.6.0 (2026-12-28)
 
-### Changes
+This version makes the egress react correctly when a source stops, moves or has its audio elsewhere, repairs the configuration import and the NMOS state, and keeps the gateway ready when the registry is lost.
 
-- **`/readyz` stays 200 when the NMOS registry is lost later.** Before, one registry failure made every gateway "not ready" and took its web access away. It is 200 once the output flows of the ingest channels exist and the node was registered once since the start; before that 503 with a `reason`. The body has the new field `nmos_registered`. The registry is asked once a second in the background, so `/readyz` answers at once. New test `tests/integration/readiness.sh`.
-- The start checks that the host's `CLOCK_TAI` is 37 s ahead of UTC and logs an error (`tai_offset_wrong`) if not. `timing_trusted` in `/readyz` says the same. The gateway starts anyway.
-- New metrics `mxl_srt_gateway_nmos_registered`, `mxl_srt_gateway_timing_trusted` and `mxl_srt_gateway_build_info` (labels `version`, `mxl`). Every metric now has its `# TYPE` line; names and labels are unchanged.
-- A configuration file (`SRTGW_CONFIG_FILE`) that does not exist yet is no longer an error (exit 78) when its directory exists: the gateway starts without channels, with the environment and the defaults, and the first change creates the file. So an empty state volume needs no init container that writes a file first. It logs the error `config_file_missing`, and `GET /api/v1/info` has `config_file_missing`. A missing directory (wrong path, volume not mounted) and a file that cannot be read or is not JSON still exit 78.
-- The Kubernetes examples drop all capabilities. New in the README: flows, labels, shared memory and what an import replaces; `docs/contract-conformance.md` lists the state against the media function contract.
-- A `vX.Y.Z` tag now also creates the GitHub release: the CHANGELOG section, the image digest and the deploy manifests. The tag must match the version in `CMakeLists.txt`, `src/version.hpp` and the deploy manifests, and an image tag that exists is never pushed again.
+### Changes to know before the update
+
+- **`/readyz` stays 200 when the NMOS registry is lost later.** It is 200 once the output flows of the ingest channels exist and the node was registered once since the start; before that 503 with a `reason`. To see a lost registry, use the new metric `mxl_srt_gateway_nmos_registered` or the new field `nmos_registered` in the body.
+- **An egress whose source stands still now shows the slate.** After two source frames without a new grain the picture counts as missing: it is repeated for `hold_ms`, then the slate is sent and the state is `no_signal`, as documented. Before, the last picture was sent as if it were live. With `hold_ms` 0 the slate also shows in a gap of a few frames.
+- **A configuration file (`SRTGW_CONFIG_FILE`) that does not exist yet is no longer an error** when its directory exists: the gateway starts without channels, and the first change creates the file. It logs the error `config_file_missing`, and `GET /api/v1/info` shows it. A missing directory and a file that cannot be read or is not JSON still end with exit 78.
+- **The environment now always wins over the configuration file**, also with the older names `SRTGW_PUBLIC_IP` and `SRTGW_HISTORY_DURATION_NS`. Before, a saved file could win over them.
+- **A malformed HTTP request is refused with 400**, also one with a body above 1 MiB. `POST /api/v1/channels/{id}/route` with broken JSON or a value of the wrong type gets 400 and changes nothing; before it got 200.
+- The server keeps at most 256 HTTP connections and closes the quietest idle one for a new one, so idle connections no longer block `/livez`, `/readyz` and the web UI. A request that is being answered is never closed.
+- `MXL_CLEANUP_ON_EXIT` no longer removes an output directory with another domain inside, or one in which another process still writes a flow (`domain_cleanup_skipped`).
+- The Kubernetes examples drop all capabilities.
 
 ### Fixes
 
-- **One wrong HTTP request ended the gateway with all its channels, without a login.** Two ways: a `Content-Length` that is not a number, on any path, and a request with very deep JSON. Both now get 400. A request body above 1 MiB is refused with 400, and any other error in a handler gives 500 and the log line `http_request_failed`.
-- `POST /api/v1/channels/{id}/route` with broken JSON or a value of the wrong type now gets 400 and changes nothing. Before it got 200, and a number was taken as a flow id.
-- **Many idle HTTP connections could take `/livez`, `/readyz` and the web UI away.** The server now keeps at most 256 connections. For a new one it closes the quietest that has sent no complete request; a WebSocket of an open page goes only when there is no other, a request that is being answered never.
-- **`POST /api/v1/config/import` crashed the gateway when the document had a channel** (exit 139), so an export could not be imported again. The import read the channel list from a value that was already gone. Two more faults of the same import:
-  - an export without secrets was refused when a channel had `exposure=internet` ("requires a passphrase"), also on the instance it came from. A channel that exists now keeps its passphrases before the check, not after it.
-  - a `null` for an object (`"channels": null`, `"srt": null`, also in the channel routes of the API) read an empty value and could crash. A `null` now counts as missing, everywhere.
-
-  New unit tests: an export goes back in unchanged, with and without secrets.
-- **An egress sent silence when its audio came from another MXL domain than its video**, for example the picture of a vision mixer with the sound of an audio mixer. The audio flow was looked up in the video's domain and never opened; the channel still said `running` and no counter moved. The audio now has its own domain. It is also sent when the video receiver is off or its flow is missing (before: silence until the video was open). With the video or the audio from a mirror domain, both are read 4 grains later, so the lip sync stays. New checks in `tests/integration/reopen.sh`.
-- **An egress kept sending the last picture as if it were live when its source stood still** (a paused writer, or one that was killed and left its files): the channel said `running`, no counter moved, and the picture stayed frozen until the writer was back. The newest grain of such a flow is still valid, so it was read again and again. After two source frames without a new grain the picture now counts as missing: it is repeated for `hold_ms`, then the slate is sent and the state is `no_signal`, as documented. New check in `tests/integration/reopen.sh`. With `hold_ms` 0 the slate therefore also shows in a gap of a few frames.
-- **The gateway crashed when an egress showed the slate while its source had another raster than the target**, for example a 1080 source that wrote only invalid grains for a 720 output. The slate was read with the size of the source. A source that stood still would have done the same. New checks in `tests/integration/reopen.sh`: paused, killed and invalid, progressive and interlaced.
-- **NMOS showed old flow ids and old connections.** New test `tests/integration/nmos_state.sh`:
-  - after a change of the target format the sender kept its old flow id in IS-04 and IS-05 until a restart, so a controller connected receivers to a flow nobody writes. The sender, its flow and its IS-05 parameters now follow.
-  - the senders, flows, sources and receivers of a deleted channel stayed until a restart. They now go at once.
-  - after a restart an egress read its saved route, but its receivers said "not connected". They now show the route (`sender_id`, parameters, subscription), also one that was set through `POST /api/v1/channels/{id}/route`. `routes.json` has a new field `sender_id`.
-  - an activation of a sender with `"auto"` cleared its active `mxl_flow_id`. "auto" now is the sender's own flow.
-  - the IS-04 `subscription.active` of a sender was `false` while its IS-05 `master_enable` was `true`.
+- **`POST /api/v1/config/import` works again for a document with channels**; it ended the gateway. An export without secrets is accepted when a channel has `exposure=internet` and exists already, and a `null` counts as missing everywhere.
+- **An egress sent silence when its audio came from another MXL domain than its video**, for example the picture of a vision mixer with the sound of an audio mixer. The audio now has its own domain. It is also sent when the video receiver is off or its flow is missing. With the video or the audio from a mirror domain, both are read 4 grains later, so the lip sync stays.
+- **The slate works when the source has another raster than the target**, for example a 1080 source for a 720 output. Before, the gateway could end.
+- **An egress finds a source that moved to or from this host.** When two directories have the same domain id, it takes the one where the flow is written, and looks again once a second while a flow has no new data (log `mxl_flow_moved`), for video and audio each.
+- **NMOS shows the current flows and connections:**
+  - after a change of the target format, the sender, its flow and its IS-05 parameters follow at once; they kept the old flow id until a restart.
+  - the resources of a deleted channel go at once.
+  - after a restart the receivers of an egress show their saved route, also one that was set through `POST /api/v1/channels/{id}/route`. `routes.json` has a new field `sender_id`.
+  - `"auto"` in a sender activation is the sender's own flow; it cleared `mxl_flow_id`.
+  - the IS-04 `subscription.active` of a sender agrees with its IS-05 `master_enable`.
+- **A stopping gateway no longer removes the output domain of its replacement** when both run for a moment with the same settings. An own domain that is gone is made again (log `output_domain_lost`).
+- With an SRT listener channel, a gateway whose web port was in use hung; it now ends with exit 75.
+- An address found on the host is no longer saved as `NMOS_HOST_ADDRESS`, so a gateway that moves announces its new address.
+- `SRT_PEER_URL_HOST` is now in the saved file and in both exports, and `NMOS_TAGS` in the `KEY=value` export.
+- A full volume no longer leaves a cut-off configuration file or `routes.json`; the old file stays.
+- Flow files that another tool copied are opened again every 2 s at most, not 4 times a second.
+- The audio flows announce their real write size, one grain (960 samples at 50p), instead of up to 2000.
 - `mxl_srt_gateway_process_cpu_seconds` was always 0.
-- **An egress did not find its source when it moved to or from this host.** A mirror has the domain id of its origin, so there can be two directories with one id, and the files of the writer that is gone stay in one of them. The egress took one directory at the activation and kept it. It now takes the one where the flow is written, and looks again once a second while a flow has no new data (log `mxl_flow_moved`), for video and audio each. Two dead copies do not make it switch.
-- Flow files that another tool copied are invalid for MXL on every read; the egress opened them again 4 times a second, now every 2 s at most.
-- `MXL_CLEANUP_ON_EXIT` no longer removes the output directory when another domain is inside it (for example when it was set to the root of all domains).
-- **A stopping gateway removed the output domain of its replacement.** With `MXL_CLEANUP_ON_EXIT=true` and two gateways with the same settings for a moment (the new one started before the old one had ended), the old one deleted the domain the new one was writing in. The domain now stays while another process writes a flow in it (log `domain_cleanup_skipped`), and an own domain that is gone is made again (log `output_domain_lost`). New test `tests/integration/overlap.sh`.
-- With an SRT listener channel, a gateway whose web port was in use logged `web_bind_failed` and then hung instead of ending with exit 75.
-- An `NMOS_HOST_ADDRESS` that nobody set was saved with the first change, so the next start announced the address of the old host. An address found on the host is no longer saved.
-- The audio flows announced writes of up to 2000 samples; they now announce the real size, one grain (960 at 50p).
-- An older setting name in the environment (`SRTGW_PUBLIC_IP`, `SRTGW_HISTORY_DURATION_NS`) lost against the new name in the configuration file, which has both names once it was saved. So an instance kept the address of the host it was first saved on. The environment now always wins.
-- `SRT_PEER_URL_HOST` was missing in the saved file and in both exports, `NMOS_TAGS` in the `KEY=value` export. A value set in the UI was lost at the next start.
-- A full volume could leave a cut-off configuration file or `routes.json` behind. Both files are now written next to the old one, flushed and then renamed; the old file stays when that fails. The channels run on while `routes.json` is written.
+
+### New
+
+- Metrics `mxl_srt_gateway_nmos_registered`, `mxl_srt_gateway_timing_trusted` and `mxl_srt_gateway_build_info` (labels `version`, `mxl`). Every metric has its `# TYPE` line; existing names and labels are unchanged.
+- The start checks that the host's `CLOCK_TAI` is 37 s ahead of UTC and logs an error (`tai_offset_wrong`) if not. `timing_trusted` in `/readyz` says the same. The gateway starts anyway.
+- A `vX.Y.Z` tag also creates the GitHub release: the CHANGELOG section, the image digest and the deploy manifests. The tag must match the version in the source and in the manifests, and an existing image tag is never pushed again.
+- README: flows, labels, shared memory and what an import replaces. `docs/contract-conformance.md` lists the state against the media function contract.
+- Tests `readiness.sh`, `nmos_state.sh` and `overlap.sh` in `tests/integration/`, and more cases in `reopen.sh`.
 
 ## 1.5.6
 
