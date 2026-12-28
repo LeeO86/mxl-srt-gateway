@@ -2151,6 +2151,8 @@ void EgressPipeline::run()
     std::uint64_t drops = 0;
     std::uint64_t lastSource = 0;
     bool haveSource = false;
+    // The output time at which `lastSource` was new.
+    std::uint64_t lastSourceTickNs = 0;
     // A source grain that is missing, invalid or late repeats the last good frame, up to hold_ms
     // (EgressHold); `held` is that frame, copied when the first grain after it fails.
     EgressHold hold;
@@ -2637,6 +2639,16 @@ void EgressPipeline::run()
                             grainSize = woven.size();
                         }
                     }
+                    if (!haveSource || srcIndex != lastSource)
+                    {
+                        lastSourceTickNs = tickNs;
+                    }
+                    else if (tickNs - lastSourceTickNs > 2000000000ULL * static_cast<std::uint64_t>(source.rate.den) / static_cast<std::uint64_t>(source.rate.num))
+                    {
+                        // The writer stands still (paused, or killed with its files left): its newest
+                        // grain is still valid, but after two source frames it counts as missing.
+                        haveGrain = false;
+                    }
                     if (haveGrain)
                     {
                         picture = grain;
@@ -2708,8 +2720,11 @@ void EgressPipeline::run()
         if (!live)
         {
             state = videoRoute.active ? "no_signal" : "waiting";
+            // The slate has the target's raster, also while a reader with another raster is open.
+            source = config_.target;
         }
-        if (pictureSize != v210Size(source.width, source.height) && pictureSize != v210Size(config_.target.width, config_.target.height))
+        // The filters read width x height from the picture: a smaller buffer ended the process.
+        if (pictureSize != v210Size(source.width, source.height))
         {
             picture = slateFrame.data();
             pictureSize = slateFrame.size();

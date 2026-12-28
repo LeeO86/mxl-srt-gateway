@@ -17,6 +17,7 @@ namespace
 {
 std::atomic<bool> stopping{false};
 std::atomic<bool> paused{false};
+std::atomic<bool> invalid{false};
 }
 
 // Writes a short v210 colour-bar flow plus a DC level on channel 0.
@@ -26,7 +27,9 @@ std::atomic<bool> paused{false};
 // exits. SIGUSR1 pauses or resumes the writing (the flows stay, their heads stand still).
 // "marks": a black picture with three white frames, and silence with a 100 ms 1 kHz tone, both
 // starting on each TAI multiple of 5 s (for mxl-srt-avsync-check).
-// SRTGW_WRITER_RATE=50 writes 720p50 instead of 720p25.
+// SIGUSR2: all video grains from now on are written invalid.
+// SRTGW_WRITER_RATE=50 writes 720p50 instead of 720p25, SRTGW_WRITER_HEIGHT=1080 1920x1080.
+// SRTGW_WRITER_SCAN=i writes interlaced: two grains (fields) per frame.
 // miss-percent: that share of the video grains (pseudo-random, the same every run) is skipped
 // (never written), written invalid, or written late-ms (default 120) after its time, a third each,
 // as a source under load does (later grains are written on time meanwhile). The audio is always
@@ -44,6 +47,7 @@ int main(int argc, char** argv)
     std::string const flowId = argv[3];
     int const seconds = std::atoi(argv[4]);
     std::signal(SIGTERM, [](int) { stopping.store(true); });
+    std::signal(SIGUSR2, [](int) { invalid.store(true); });
     std::signal(SIGUSR1, [](int) { paused.store(!paused.load()); });
     std::string const audioFlowId = argc > 5 ? argv[5] : flowId + "-a";
     bool const marks = argc > 6 && std::string(argv[6]) == "marks";
@@ -55,6 +59,14 @@ int main(int argc, char** argv)
     VideoFormat format;
     format.width = 1280;
     format.height = 720;
+    char const* heightEnv = std::getenv("SRTGW_WRITER_HEIGHT");
+    if (heightEnv != nullptr && std::string(heightEnv) == "1080")
+    {
+        format.width = 1920;
+        format.height = 1080;
+    }
+    char const* scanEnv = std::getenv("SRTGW_WRITER_SCAN");
+    format.interlaced = scanEnv != nullptr && std::string(scanEnv) == "i";
     char const* rateEnv = std::getenv("SRTGW_WRITER_RATE");
     int const fps = rateEnv != nullptr && std::string(rateEnv) == "50" ? 50 : 25;
     format.rate = Rate{fps, 1, std::to_string(fps)};
@@ -93,7 +105,15 @@ int main(int argc, char** argv)
             int const miss = roll < missPercent ? roll % 3 : -1;
             if (miss != 0 && miss != 2)
             {
-                video.write(index, picture.data(), picture.size(), miss == 1);
+                if (format.interlaced)
+                {
+                    video.write(index * 2, picture.data(), picture.size() / 2, miss == 1 || invalid.load());
+                    video.write(index * 2 + 1, picture.data(), picture.size() / 2, miss == 1 || invalid.load());
+                }
+                else
+                {
+                    video.write(index, picture.data(), picture.size(), miss == 1 || invalid.load());
+                }
             }
             int const count = samplesPerGrain(static_cast<std::int64_t>(index), fps, 1);
             std::int64_t const first = sampleIndexAtGrain(static_cast<std::int64_t>(index), fps, 1);
