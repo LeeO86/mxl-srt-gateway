@@ -30,6 +30,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -1800,6 +1801,50 @@ TEST_CASE("a malformed HTTP request gets an answer and does not end the process"
     CHECK(ask("/", "CONTENT-LENGTH: 2 \r\n", "{}").ends_with("body={}"));
     CHECK(ask("/", "Content-Length:\r\n", "").ends_with("body="));
     CHECK(ask("/", "", "").ends_with("body="));
+}
+
+TEST_CASE("idle HTTP connections make room, one in use stays")
+{
+    HttpServer server;
+    server.setHandler([](HttpRequest const&) { return HttpResponse{200, "text/plain", "ok", {}}; });
+    REQUIRE(server.start(0));
+    auto const open = [&server](std::string const& text) {
+        int const fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(static_cast<uint16_t>(server.port()));
+        REQUIRE(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+        ::send(fd, text.data(), text.size(), MSG_NOSIGNAL);
+        timeval wait{};
+        wait.tv_sec = 5;
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+        return fd;
+    };
+    char buf[1024];
+    int const page = open("GET /api/v1/events HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: x\r\n\r\n");
+    CHECK(::recv(page, buf, sizeof(buf), 0) > 0);
+    std::vector<int> idle;
+    for (int i = 0; i < 400; ++i)
+    {
+        idle.push_back(open(""));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    int const asking = open("GET / HTTP/1.1\r\n\r\n");
+    auto const n = ::recv(asking, buf, sizeof(buf), 0);
+    CHECK(std::string(buf, static_cast<std::size_t>(std::max<ssize_t>(n, 0))).starts_with("HTTP/1.1 200 "));
+    // The oldest idle one was closed, the newest not, and the page still gets its updates.
+    CHECK(::recv(idle.front(), buf, sizeof(buf), 0) == 0);
+    CHECK(::recv(idle.back(), buf, sizeof(buf), MSG_DONTWAIT) < 0);
+    server.broadcast("update");
+    CHECK(::recv(page, buf, sizeof(buf), 0) == 8);
+    server.stop();
+    for (int const fd : idle)
+    {
+        ::close(fd);
+    }
+    ::close(asking);
+    ::close(page);
 }
 
 TEST_CASE("deeply nested JSON is refused and does not end the process")
