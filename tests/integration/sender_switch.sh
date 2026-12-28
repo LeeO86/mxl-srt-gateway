@@ -93,8 +93,8 @@ def patch(name, enable):
         body["master_enable"] = enable
     return req(f"{IS05}/{ids[name]}/staged", "PATCH", body)
 
-def agree(**expected):
-    """Every place says the same about each sender: name -> on."""
+def agree(staged={}, **expected):
+    """Every place says the same about each sender: name -> on. `staged` names what the controller wants of a stopped channel's."""
     metrics = req(f"{WEB}/metrics", raw=True)
     resources = {s["id"]: s for s in req(f"{NODE}/senders")}
     for key, on in expected.items():
@@ -102,7 +102,7 @@ def agree(**expected):
         seen = {
             "disk": on_disk(flow(name)),
             "active": req(f"{IS05}/{ids[name]}/active")["master_enable"],
-            "staged": req(f"{IS05}/{ids[name]}/staged")["master_enable"],
+            "staged": req(f"{IS05}/{ids[name]}/staged")["master_enable"] == staged.get(name, on) and on,
             "subscription": resources[ids[name]]["subscription"]["active"],
             "status": senders()[name]["enabled"],
             "metric": f'mxl_srt_gateway_sender_enabled{{channel="rx1",sender="{name}"}} {int(on)}\n' in metrics,
@@ -185,14 +185,45 @@ try:
 
     # A stopped channel writes nothing: its senders say so and cannot be switched on.
     req(f"{WEB}/api/v1/channels/rx1", "PUT", {"enabled": False})
-    wait("channel stopped", lambda: agree(video=False, audio_1=False, audio_2=False), 5)
+    wanted = {"video": True, "audio 1": True, "audio 2": False}
+    wait("channel stopped", lambda: agree(wanted, video=False, audio_1=False, audio_2=False), 5)
     try:
         patch("video", True)
         sys.exit("a sender of a stopped channel was switched on")
     except urllib.error.HTTPError as error:
         assert error.code == 400, error.code
+    # But the controller can switch one off: it stays off when the channel starts.
+    patch("audio 1", False)
+    wait("off while stopped", lambda: agree({**wanted, "audio 1": False}, video=False, audio_1=False, audio_2=False), 2)
     req(f"{WEB}/api/v1/channels/rx1", "PUT", {"enabled": True})
-    wait("channel started, audio 2 still off", lambda: agree(video=True, audio_1=True, audio_2=False), 5)
+    wait("channel started, audio 1 and 2 off", lambda: agree(video=True, audio_1=False, audio_2=False), 5)
+    time.sleep(1)
+    assert agree(video=True, audio_1=False, audio_2=False), "the off for a stopped channel is lost"
+    patch("audio 1", True)
+    wait("audio 1 on", lambda: agree(video=True, audio_1=True, audio_2=False), 2)
+
+    # A scheduled off, with a stop and a start of the channel before its time.
+    req(f"{IS05}/{ids['video']}/staged", "PATCH", {"master_enable": False, "activation": {"mode": "activate_scheduled_relative", "requested_time": "5:0"}})
+    due = time.time() + 5
+    for enabled in (False, True):
+        req(f"{WEB}/api/v1/channels/rx1", "PUT", {"enabled": enabled})
+        wait(f"active is {enabled}", lambda: req(f"{IS05}/{ids['video']}/active")["master_enable"] is enabled, 2)
+    assert time.time() < due and on_disk(flow("video")), "too slow for this test"
+    assert req(f"{IS05}/{ids['video']}/staged")["master_enable"] is False, "the scheduled off was overwritten"
+    wait("scheduled off", lambda: agree(video=False, audio_1=True, audio_2=False), 8)
+    patch("video", True)
+    wait("video on again", lambda: agree(video=True, audio_1=True, audio_2=False), 2)
+
+    # The log says who switched.
+    events = [json.loads(l) for l in open(f"{work}/gw.log") if '"event":"sender_' in l]
+    assert {e["event"] for e in events} == {"sender_enabled", "sender_disabled"} and all(e["client"] == "127.0.0.1" for e in events), events
+
+    # An audio output that is removed and added again starts on.
+    channel = next(c for c in req(f"{WEB}/api/v1/config")["channels"] if c["id"] == "rx1")
+    req(f"{WEB}/api/v1/channels/rx1", "PUT", {**channel, "audio_outputs": channel["audio_outputs"][:1]})
+    wait("audio 2 forgotten", lambda: json.load(open(f"{work}/state/senders.json")) == {"off": {}}, 5)
+    req(f"{WEB}/api/v1/channels/rx1", "PUT", channel)
+    wait("audio 2 starts on", lambda: agree(video=True, audio_1=True, audio_2=True), 5)
 
     # A deleted channel is forgotten: a new one with its id starts on.
     req(f"{WEB}/api/v1/channels/rx1", "DELETE")

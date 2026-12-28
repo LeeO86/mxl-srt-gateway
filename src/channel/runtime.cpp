@@ -6,6 +6,7 @@
 #include "util/jsonutil.hpp"
 #include "util/logging.hpp"
 #include "util/net.hpp"
+#include "util/uuid.hpp"
 
 #include <chrono>
 #include <ctime>
@@ -366,7 +367,7 @@ std::shared_ptr<MxlDomain> ChannelManager::openInput(std::string const& domainId
     for (auto const& domain : scanDomains(config.mxlDomainScanPath))
     {
         FlowFileId file;
-        if (domain.id == domainId)
+        if (sameUuid(domain.id, domainId))
         {
             (flowFileId(domain.path, flowId, &file) ? withFlow : without).push_back(domain);
         }
@@ -415,12 +416,12 @@ std::shared_ptr<MxlDomain> ChannelManager::openInput(std::string const& domainId
             }
         }
     }
-    return domainId == config.mxlOutputDomainId ? open({config.mxlOutputDomainDir, domainId, false}) : nullptr;
+    return sameUuid(domainId, config.mxlOutputDomainId) ? open({config.mxlOutputDomainDir, domainId, false}) : nullptr;
 }
 
 void ChannelManager::supervise()
 {
-    std::set<std::string> channelIds;
+    std::set<std::pair<std::string, std::string>> senders;
     std::map<std::string, std::vector<std::string>> sameLabel;
     std::string stalled;
     while (!stop_.load())
@@ -435,17 +436,28 @@ void ChannelManager::supervise()
             bool const restored = ensureOutputDomain(output_->path(), output_->id(), config.historyDurationNs, &error);
             log::warn("output_domain_lost", {{"path", output_->path()}, {"restored", restored ? "true" : "false"}, {"error", error}});
         }
-        // A deleted channel takes its switched-off senders along: a new one with the same id starts on.
-        auto const before = std::exchange(channelIds, {});
+        // A deleted channel or audio output takes its switched-off senders along: a new one starts on.
+        auto const before = std::exchange(senders, {});
         for (auto const& channel : config.channels)
         {
-            channelIds.insert(channel.id);
+            for (std::size_t output = 0; channel.direction == "ingest" && output <= channel.audioOutputs.size(); ++output)
+            {
+                senders.insert({channel.id, senderName(output)});
+            }
         }
         bool forgotten = false;
-        for (auto const& id : before)
+        for (auto const& sender : before)
         {
             std::lock_guard const lock{mu_};
-            forgotten = (channelIds.count(id) == 0 && sendersOff_.erase(id) != 0) || forgotten;
+            auto const off = sendersOff_.find(sender.first);
+            if (senders.count(sender) == 0 && off != sendersOff_.end() && off->second.erase(sender.second) != 0)
+            {
+                forgotten = true;
+                if (off->second.empty())
+                {
+                    sendersOff_.erase(off);
+                }
+            }
         }
         if (forgotten)
         {
@@ -559,7 +571,7 @@ bool ChannelManager::isOff(std::string const& id, std::size_t output) const
     return it != sendersOff_.end() && it->second.count(senderName(output)) != 0;
 }
 
-void ChannelManager::setSender(std::string const& id, std::size_t output, bool on)
+void ChannelManager::setSender(std::string const& id, std::size_t output, bool on, std::string const& client)
 {
     {
         std::lock_guard const lock{mu_};
@@ -585,14 +597,14 @@ void ChannelManager::setSender(std::string const& id, std::size_t output, bool o
             slot->second.ingest->setOutput(output, on);
         }
     }
-    log::info("sender_switched", {{"channel", id}, {"sender", senderName(output)}, {"on", on ? "true" : "false"}});
+    log::info(on ? "sender_enabled" : "sender_disabled", {{"channel", id}, {"sender", senderName(output)}, {"client", client}});
     saveSenders();
 }
 
-bool ChannelManager::senderOn(ChannelConfig const& channel, std::size_t output) const
+bool ChannelManager::senderWanted(std::string const& id, std::size_t output) const
 {
     std::lock_guard const lock{mu_};
-    return channel.enabled && !isOff(channel.id, output);
+    return !isOff(id, output);
 }
 
 std::string ChannelManager::stalledThread() const
@@ -734,7 +746,7 @@ std::string ChannelManager::channelJson(std::string const& id, bool wrapped) con
     {
         out << (output == 0 ? "" : ",") << "{\"name\":\"" << senderName(output) << "\",\"id\":\""
             << (output == 0 ? ids_.videoSender(channel) : ids_.audioSender(channel, static_cast<int>(output) - 1)) << "\",\"enabled\":"
-            << (senderOn(channel, output) ? "true" : "false") << "}";
+            << (channel.enabled && senderWanted(channel.id, output) ? "true" : "false") << "}";
     }
     out << "],\"route\":{\"video_domain\":\"" << videoRoute.domainId << "\",\"video_flow\":\"" << videoRoute.flowId << "\",\"video_active\":"
         << (videoRoute.active ? "true" : "false") << ",\"audio_domain\":\"" << audioRoute.domainId << "\",\"audio_flow\":\"" << audioRoute.flowId
@@ -763,7 +775,7 @@ ProcessMetrics ChannelManager::metrics() const
     {
         for (std::size_t output = 0; channel.direction == "ingest" && output <= channel.audioOutputs.size(); ++output)
         {
-            metrics.senders.push_back({channel.id, senderName(output), senderOn(channel, output)});
+            metrics.senders.push_back({channel.id, senderName(output), channel.enabled && senderWanted(channel.id, output)});
         }
     }
     std::lock_guard const lock{mu_};
