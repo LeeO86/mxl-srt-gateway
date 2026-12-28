@@ -490,7 +490,7 @@ void ChannelManager::supervise()
         {
             if (badPassphrase.count(id) == 0)
             {
-                log::warn("srt_passphrase_length", {{"channel", id}, {"detail", "SRT takes 10 to 79 characters and ignores this passphrase: the link is not encrypted"}});
+                log::warn("srt_passphrase_length", {{"channel", id}, {"detail", "SRT takes 10 to 80 bytes and ignores this passphrase: the link is not encrypted"}});
             }
         }
         badPassphrase = badLengths;

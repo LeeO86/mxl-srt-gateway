@@ -9,7 +9,7 @@ import Pill from "./Pill.vue";
 import RoutePanel from "./RoutePanel.vue";
 import Segmented from "./Segmented.vue";
 import SrtEndpoint from "./SrtEndpoint.vue";
-import { STATE_TEXT, api, channelNotes, copyText, fmtBitrate, num, stateKind } from "../api.js";
+import { STATE_TEXT, api, byteLength, channelNotes, copyText, fmtBitrate, num, stateKind } from "../api.js";
 import {
   NEW,
   applyDraft,
@@ -150,7 +150,7 @@ function endpointProblems(ep, label) {
   const [lo, hi] = portRange.value.split("-").map(Number);
   if (ep.mode !== "caller" && ep.local_port && (ep.local_port < lo || ep.local_port > hi)) out.push(`${label}: the local port must be 0 or in ${portRange.value}.`);
   if (ep.mode !== "listener" && (!ep.remote_host || !(ep.remote_port > 0))) out.push(`${label}: a caller needs the remote host and port.`);
-  if (ep.passphrase && (ep.passphrase.length < 10 || ep.passphrase.length > 79)) out.push(`${label}: the passphrase must have 10 to 79 characters.`);
+  if (ep.passphrase && (byteLength(ep.passphrase) < 10 || byteLength(ep.passphrase) > 80)) out.push(`${label}: the passphrase must have 10 to 80 bytes (an umlaut counts as two).`);
   if (!(ep.payload_size >= 100 && ep.payload_size <= 1456)) out.push(`${label}: the payload size must be 100–1456 bytes.`);
   return out;
 }

@@ -91,14 +91,18 @@ TEST_CASE("a passphrase that SRT does not take is found")
     auto const channels = [](std::size_t length) {
         return loadFromSources({}, R"([{"id":"a","srt":{"local_port":9001,"passphrase":")" + std::string(length, 'x') + R"("}}])", {{"NMOS_HOST_ADDRESS", "10.1.2.3"}}).config;
     };
-    for (std::size_t const length : {1, 8, 9, 80})
+    for (std::size_t const length : {1, 8, 9, 81})
     {
         CHECK_MESSAGE(badPassphrases(channels(length)) == std::set<std::string>{"a"}, length);
     }
-    for (std::size_t const length : {0, 10, 79})
+    for (std::size_t const length : {0, 10, 80})
     {
         CHECK_MESSAGE(badPassphrases(channels(length)).empty(), length);
     }
+    // Bytes count: 5 umlauts are 10.
+    auto umlauts = channels(10);
+    umlauts.channels[0].srt.passphrase = "\u00fc\u00fc\u00fc\u00fc\u00fc";
+    CHECK(badPassphrases(umlauts).empty());
     auto config = channels(10);
     config.channels[0].backup.endpoint.passphrase = "12345678";
     CHECK(badPassphrases(config).empty());

@@ -90,7 +90,7 @@ State the process writes (the config file when `SRTGW_CONFIG_FILE` points
 there, `routes.json` for the IS-05 connections of the receivers and `senders.json`
 for the senders that NMOS switched off) lives under `STATE_DIR`
 (default `/config`). Mount that directory if it must survive a restart.
-SRT takes a passphrase of 10 to 79 characters and ignores another one: that link is **not
+SRT takes a passphrase of 10 to 80 bytes (an umlaut counts as two) and ignores another one: that link is **not
 encrypted**. The gateway accepts it, but warns in the log (`srt_passphrase_length`) and in the UI.
 Passphrases are stored in the config file in plain text, because that file is
 the secret; they are never logged and are omitted from the API unless

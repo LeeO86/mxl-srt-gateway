@@ -181,7 +181,7 @@ std::vector<std::string> globalKeys();
 void validateConfig(Config const& config);
 // The labels more than one channel has, with those channels' ids.
 std::map<std::string, std::vector<std::string>> duplicateLabels(Config const& config);
-// The channels with a passphrase that SRT does not take (it needs 10 to 79 characters).
+// The channels with a passphrase that SRT does not take (it needs 10 to 80 bytes).
 std::set<std::string> badPassphrases(Config const& config);
 std::string assignListenerPort(Config const& config, ChannelConfig const& channel);
 

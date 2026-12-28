@@ -565,7 +565,7 @@ std::map<std::string, std::vector<std::string>> duplicateLabels(Config const& co
 
 std::set<std::string> badPassphrases(Config const& config)
 {
-    auto const bad = [](SrtEndpointConfig const& srt) { return !srt.passphrase.empty() && (srt.passphrase.size() < 10 || srt.passphrase.size() > 79); };
+    auto const bad = [](SrtEndpointConfig const& srt) { return !srt.passphrase.empty() && (srt.passphrase.size() < 10 || srt.passphrase.size() > 80); };
     std::set<std::string> channels;
     for (auto const& channel : config.channels)
     {

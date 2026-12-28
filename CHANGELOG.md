@@ -18,7 +18,7 @@ A controller can now switch a sender off and on, wrong settings end the start in
 
 ### New
 
-- **A warning for an SRT passphrase that is shorter than 10 or longer than 79 characters**, in the log (`srt_passphrase_length`), the UI and the channel status (`passphrase_length_wrong`). SRT ignores such a passphrase, so the link is not encrypted and a peer without a passphrase is accepted. The gateway accepts it as before; set a longer one.
+- **A warning for an SRT passphrase that is shorter than 10 or longer than 80 bytes** (an umlaut counts as two), in the log (`srt_passphrase_length`), the UI and the channel status (`passphrase_length_wrong`). SRT ignores such a passphrase, so the link is not encrypted and a peer without a passphrase is accepted. The gateway accepts it as before; set a longer one.
 - **The configuration export has the NMOS connections** (`connections`: the MXL source of each egress and the senders that are off). An import ignores them unless it is asked with `?connections=1` or the checkbox in the UI; then it sets them like the document.
 - The GitHub release names the MXL commit and what was tested.
 - Metrics `mxl_srt_gateway_sender_enabled{channel,sender}` and `mxl_srt_gateway_input_missing_samples_total{input}` (audio samples an egress did not get in time from its open flow). Existing metrics are unchanged.
