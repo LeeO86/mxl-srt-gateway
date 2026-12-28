@@ -103,6 +103,8 @@ RUN cmake -S /src -B /src/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DSRTGW_USE_PREBUILT_WEBUI=ON \
     && cmake --build /src/build -j"$(nproc)" \
     && /src/build/unit-tests
+COPY --from=webui /web/node_modules/vue/LICENSE /web/node_modules/vue/package.json /tmp/vue/
+RUN FFMPEG_REF="${FFMPEG_REF}" SRT_REF="${SRT_REF}" NVCODEC_REF="${NVCODEC_REF}" /src/docker/licenses.sh texts /licenses
 
 FROM ubuntu:24.04 AS runtime
 ARG MXL_REF=218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
@@ -118,6 +120,10 @@ COPY --from=build /usr/local/lib/ /usr/local/lib/
 COPY --from=build /src/build/mxl-srt-gateway /usr/local/bin/mxl-srt-gateway
 COPY --from=build /src/build/mxl-srt-flow-writer /usr/local/bin/mxl-srt-flow-writer
 COPY --from=build /src/build/mxl-srt-flow-verify /usr/local/bin/mxl-srt-flow-verify
+COPY --from=build /licenses/ /usr/share/doc/
+RUN --mount=type=bind,source=docker/licenses.sh,target=/licenses.sh \
+    (cat /usr/share/doc/components.md && bash /licenses.sh packages) > /usr/share/doc/mxl-srt-gateway/THIRD_PARTY_LICENSES.md \
+    && rm /usr/share/doc/components.md
 ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
 LABEL io.dmf.mxl.revision="${MXL_REF}"
 LABEL org.opencontainers.image.title="mxl-srt-gateway"
