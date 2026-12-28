@@ -261,6 +261,59 @@ TEST_CASE("saved settings keep the environment and flag a restart only for an ac
     CHECK(store.snapshot().config.decoder == "cpu");
 }
 
+TEST_CASE("an exported configuration can be imported again")
+{
+    std::string const channels = R"([
+        {"id":"in","label":"In","direction":"ingest",
+         "srt":{"mode":"listener","local_port":9001,"passphrase":"secret-main"},
+         "backup":{"enabled":true,"endpoint":{"mode":"caller","remote_host":"192.0.2.1","remote_port":9100,"passphrase":"secret-backup"}}},
+        {"id":"out","label":"Out","direction":"egress","srt":{"mode":"caller","remote_host":"192.0.2.2","remote_port":9101}}])";
+    std::map<std::string, std::string> const env = {{"NMOS_HOST_ADDRESS", "10.1.2.3"}};
+    ConfigStore store(loadFromSources({}, channels, env));
+    auto const before = store.config();
+    auto const same = [&](Config const& after) {
+        REQUIRE(after.channels.size() == before.channels.size());
+        for (std::size_t i = 0; i < before.channels.size(); ++i)
+        {
+            CHECK(channelToJson(after.channels[i], true) == channelToJson(before.channels[i], true));
+        }
+    };
+    // Without secrets the channels keep their passphrases.
+    store.importJson(configToJson(store.snapshot(), false));
+    same(store.config());
+    store.importJson(configToJson(store.snapshot(), true));
+    same(store.config());
+    // With secrets also into an instance that has no channels.
+    ConfigStore fresh(loadFromSources({}, "[]", env));
+    fresh.importJson(configToJson(store.snapshot(), true));
+    same(fresh.config());
+}
+
+TEST_CASE("an export without secrets can be imported again with an internet channel")
+{
+    std::string const channels = R"([{"id":"in","srt":{"mode":"listener","local_port":9001,"passphrase":"secret-main","exposure":"internet","accepted_streamids":["a"]}}])";
+    std::map<std::string, std::string> const env = {{"NMOS_HOST_ADDRESS", "10.1.2.3"}};
+    ConfigStore store(loadFromSources({}, channels, env));
+    auto const document = configToJson(store.snapshot(), false);
+    store.importJson(document);
+    CHECK(store.config().channels.at(0).srt.passphrase == "secret-main");
+    // An instance without that channel has no passphrase to keep.
+    ConfigStore fresh(loadFromSources({}, "[]", env));
+    CHECK_THROWS_AS(fresh.importJson(document), ConfigError);
+}
+
+TEST_CASE("a null in an imported document counts as missing")
+{
+    std::map<std::string, std::string> const env = {{"NMOS_HOST_ADDRESS", "10.1.2.3"}};
+    ConfigStore store(loadFromSources({}, "[]", env));
+    store.importJson(R"({"LOG_LEVEL":null,"channels":[{"id":"in","srt":null,"backup":null,"program":null,"target":null,"egress":null}]})");
+    REQUIRE(store.config().channels.size() == 1);
+    CHECK(store.config().logLevel == "info");
+    store.importJson(R"({"channels":null})");
+    CHECK(store.config().channels.empty());
+    CHECK_THROWS_AS(store.importJson(R"({"channels":{}})"), ConfigError);
+}
+
 TEST_CASE("WIDGET_FRAME_ANCESTORS defaults to 'self', is kept on save and must be one source list")
 {
     CHECK(loadFromSources({}, "[]", {}).config.widgetFrameAncestors == "'self'");
