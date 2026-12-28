@@ -146,6 +146,10 @@ jobs:
             echo "${IMAGE}:${version}"
             echo "${IMAGE}@${DIGEST}"
             echo '```'
+            echo
+            echo "MXL commit: \`$(sed -n 's/^ARG MXL_REF=//p' docker/Dockerfile | head -n 1)\`"
+            echo
+            echo "Tested before the image was built: all unit tests and all tests in \`tests/integration/\`, on CPU codecs, without a GPU ([run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID))."
           } >> notes.md
           echo "${IMAGE}@${DIGEST}" > image-digest.txt
 
