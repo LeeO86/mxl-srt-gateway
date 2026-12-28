@@ -113,6 +113,12 @@ Repository layout as the siblings (`.github/workflows`, `cmake`, `deploy`,
   and the sender's active `mxl_flow_id` (like mxl-decklink). A change of the
   **source** format does **not** change the flow, because the adapter keeps the
   output at the target format.
+- A sender's IS-05 `master_enable` is the writing of its flow: `false` closes the MXL
+  writer (the flow goes from the disk) and keeps the SRT input, the resource and the flow
+  id; `true` opens a writer for the same id, first grain within 1 s. An activation without
+  `master_enable` changes nothing. Staged, active and the IS-04 subscription agree.
+  `STATE_DIR/senders.json` keeps the senders that are off (`{"off":{"<channel>":["video",
+  "audio 1"]}}`). A stopped channel refuses `true` with 400.
 - **Egress channel** → one video receiver and one audio receiver (grouped).
   Activation is accepted even if the domain or flow is not on disk yet (`waiting`,
   retry with backoff); the IS-04 `subscription` is updated on every activation.
@@ -456,7 +462,8 @@ corporate firewall. Therefore:
 - **Settings:** effective configuration with origins, import/export, `KEY=value` export.
 - REST under `/api/v1/…` (channels CRUD, status, statistics, config, info,
   domains), WebSocket `/api/v1/events`; `/livez`, `/readyz`, `/statusz`,
-  `/metrics` on `WEB_PORT`.
+  `/metrics` on `WEB_PORT`. `/livez` is 503 when the ingest or egress loop of a channel
+  has not moved for 10 s (`src/util/heartbeat.hpp`), never for a missing input.
 - `/api/v1/events` sends to each client from its own queue without waiting; a client more than
   64 updates or 1 MiB behind is disconnected (log `ui_client_dropped`), so one slow client cannot
   hold up the others or the shutdown. Normal HTTP replies give up after 2 s (`SO_SNDTIMEO`).
@@ -496,22 +503,23 @@ The contract of mxl-webrtc-monitor 1.3.0, mxl-replay 1.4.0 and mxl-color-correct
 ## 8. Configuration
 
 Environment over JSON config file (`SRTGW_CONFIG_FILE`) over defaults; invalid
-configuration exits 78; global changes flagged `restart_required`.
+configuration exits 78, also a yes/no value that is neither (`true`/`false`, `1`/`0`,
+`yes`/`no`, `on`/`off`); global changes flagged `restart_required`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `HOST_ID` | hostname | default `NMOS_SEED` prefix. Not used as an announced address |
 | `MXL_DOMAIN_SCAN_PATH` | `/Volumes/mxl` | parent of domain directories, mirrors included |
 | `MXL_OUTPUT_DOMAIN_DIR` | `/Volumes/mxl/srtgw-<seed-short>` | own output domain, created if missing |
-| `MXL_OUTPUT_DOMAIN_ID` | UUIDv5 from the seed | stable domain id. A different id already in `domain_def.json` is not overwritten |
-| `MXL_HISTORY_DURATION_MS` | `1000` | history duration when this process creates `options.json`. `SRTGW_HISTORY_DURATION_NS` is the previous name |
+| `MXL_OUTPUT_DOMAIN_ID` | UUIDv5 from the seed | stable domain id. A different id already in `domain_def.json` is not overwritten: exit 78 when the id was set, else 75 |
+| `MXL_HISTORY_DURATION_MS` | `1000` | history duration when this process creates `options.json`. `MXL_HISTORY_DURATION_NS` and the previous name `SRTGW_HISTORY_DURATION_NS` (both ns) are the same setting; in the environment they must agree |
 | `MXL_CLEANUP_ON_EXIT` | `false` | SIGTERM deletes only this output domain directory |
 
 The supervisor garbage-collects the output domain every 400 ms (`mxlGarbageCollectFlows`:
 flows no writer holds). It never runs while a flow writer is being created: a flow left by
 a killed run (same id, unlocked) is reopened by its new writer, and a collection between
 the writer finding it and locking it would delete it under the writer.
-| `STATE_DIR` | `/config` | config persistence and IS-05 `routes.json` |
+| `STATE_DIR` | `/config` | config persistence, IS-05 `routes.json` and `senders.json` |
 | `SHUTDOWN_TIMEOUT_S` | `10` | SIGTERM budget. Exit code is 143. All channels are asked to stop at once and end in parallel (no blocking wait: backoffs and SRT connects wake within 20 ms), well within it (`tests/integration/stop.sh`: under 1 s with 3 egress and 3 ingest channels) |
 | `DECODER` / `ENCODER` | `auto` | `auto`, `nvdec`/`nvenc`, `cpu` |
 | `SRT_PORT_RANGE` | `9000-9099` | allowed listener ports |
@@ -548,7 +556,8 @@ readers opened again because their flow was re-created or its head stalled,
 §6.1), `av_resyncs_total` and `av_resync_jump_ms` (label `essence` `video` or
 `audio`: ingest re-anchors, §5.4, and the last one's size in ms),
 `egress_repeated_frames_total`, `egress_slate_frames_total` and
-`egress_audio_silent_grains_total` (§6.1), `srt_connect_failures_total` (failed
+`egress_audio_silent_grains_total` (§6.1), `input_missing_samples_total` (label
+`input`: the egress channel), `sender_enabled` (labels `channel`, `sender`; §4), `srt_connect_failures_total` (failed
 connect attempts of a caller or rendezvous main link), plus process. No GPU gauges (removed in 1.4.2): each read ran `nvidia-smi`,
 which adds load on the GPU's management processor (GSP); the node's DCGM
 exporter has GPU memory, NVENC/NVDEC utilisation, temperature and clocks.
@@ -584,8 +593,9 @@ Grafana dashboard in `deploy/grafana/`.
 - Kubernetes Deployment (and GPU variant) that a platform can vendor;
   ServiceMonitor; ConfigMap; PVC or hostPath for `/config`.
 - CI as siblings: build, unit and integration tests (CPU paths), GHCR image
-  `ghcr.io/leeo86/mxl-srt-gateway`, tags `vX.Y.Z`/`X.Y`/`X`/`latest`,
-  `nightly-dev`, `git-<sha>`; label `io.dmf.mxl.revision`.
+  `ghcr.io/leeo86/mxl-srt-gateway`, tags `X.Y.Z` (after all tests of that commit; never
+  moved, no `X.Y`, `X` or `latest`), `nightly-dev`, `git-<sha>`; label
+  `io.dmf.mxl.revision`; the licences of its content in `/usr/share/doc/`.
 - Exit codes: 0, 75, 78, 143 as siblings.
 
 ---
@@ -637,6 +647,8 @@ Grafana dashboard in `deploy/grafana/`.
      writer's video grains 20 % are skipped, invalid or 120 ms late; the egress
      sends no slate, keeps its rate, and every AV mark (3 white frames and a
      tone) reaches the ingest behind SRT whole.
+  11. Senders off and on by IS-05 (`tests/integration/sender_switch.sh`), wrong
+     settings (`start_errors.sh`) and a media thread that hangs (`liveness.sh`).
 - NMOS conformance: AMWA IS-04-01, IS-05-01, IS-05-02, BCP-007-03-01 (script or CI).
 - Hardware (documented): NVDEC/NVENC on A4000 and L4; number of concurrent
   1080p50 ingest and egress channels per GPU; end-to-end latency

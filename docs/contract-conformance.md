@@ -10,16 +10,11 @@ Class: **gateway** (SRT to and from MXL), permanent or per production.
 
 | Id | Gap |
 | --- | --- |
-| MF-CFG-6 | the history is `MXL_HISTORY_DURATION_MS` (older name `SRTGW_HISTORY_DURATION_NS`), not `MXL_HISTORY_DURATION_NS`. All other names of Annex A that apply are used |
-| MF-MXL-9 | configurable, but the default is 1 s (the egress repeats a frame from the source's ring; the own default is older than the contract), and the name differs (MF-CFG-6) |
-| MF-NMOS-10 | two channels can have the same label; then labels and group hints are equal too. Several audio outputs of one ingest share the label `<label> audio` (their group hints differ) |
-| MF-NMOS-22 | receivers and senders agree (`nmos_state.sh`), but a sender with `master_enable: false` keeps writing its flow |
-| MF-NMOS-26 | receivers: met. Sender with `master_enable: false`: see MF-NMOS-22 |
-| MF-HLT-1 | 200 while the process answers; it does not look at the media threads. It does not depend on anything external |
+| MF-MXL-9 | configurable, but the default is 1 s (the egress repeats a frame from the source's ring; the own default is older than the contract) |
+| MF-NMOS-10 | two channels can have the same label; then labels and group hints are equal too. The gateway warns and does not refuse it. Several audio outputs of one ingest share the label `<label> audio` (their group hints differ) |
 | MF-HLT-4 | `/livez` and `/readyz` only read values in memory, and the web port keeps at most 256 connections. The NMOS port (nmos-cpp) has no connection limit, so many idle clients there can use up the file descriptors (not measured here) |
 | MF-STA-13 | passphrases are in the configuration file, in plain text (SHOULD) |
 | MF-EXP-1 | the IS-05 routes (`routes.json`) are not in the export; everything else is |
-| MF-REL-4 | the release image is built by CI and runs the unit tests, but the integration tests run in another workflow that does not block it |
 | MF-REL-8 | the release has the CHANGELOG section, digest and manifests; MXL commit and "what was tested" are not a fixed part |
 
 ## 1 About this document
@@ -38,9 +33,9 @@ Class: **gateway** (SRT to and from MXL), permanent or per production.
 | MF-CFG-1 | met | every global setting has a variable; `SRTGW_CHANNELS_JSON` or `SRTGW_CONFIG_FILE` holds the channels |
 | MF-CFG-2 | met | `loadFromSources`; unit tests "an alias in the environment beats the file" and the precedence tests |
 | MF-CFG-3 | met | only known names are read |
-| MF-CFG-4 | met | `main.cpp`, `config_invalid`; run with `WEB_PORT=abc`: exit 78 and the name in the message |
+| MF-CFG-4 | met | `main.cpp`, `config_invalid`: exit 78 with the name in the message, also for yes/no values and the log level; `tests/integration/start_errors.sh` |
 | MF-CFG-5 | met | README, "Run" |
-| MF-CFG-6 | gap | the history is `MXL_HISTORY_DURATION_MS` (older name `SRTGW_HISTORY_DURATION_NS`), not `MXL_HISTORY_DURATION_NS`. All other names of Annex A that apply are used |
+| MF-CFG-6 | met | the names of Annex A that apply are used; the history also has the names `MXL_HISTORY_DURATION_MS` and `SRTGW_HISTORY_DURATION_NS`, and names that differ end with 78 |
 | MF-CFG-7 | met | passphrases are masked in logs and left out of the export without `?secrets=1` |
 | MF-CFG-8 | met | no download at the start; the image starts without a network. HTTP proxies are not used |
 | MF-CFG-9 | met | the environment beats the saved file, also with the older names |
@@ -51,18 +46,18 @@ Class: **gateway** (SRT to and from MXL), permanent or per production.
 | --- | --- | --- |
 | MF-MXL-1 | met | `scanDomains` on every open; two domains with one id: `tests/integration/reopen.sh` |
 | MF-MXL-2 | met | `MxlDomain` creates it |
-| MF-MXL-3 | met | log `mxl_domain_id_mismatch`; unit test |
+| MF-MXL-3 | met | an output directory of another domain is not touched: exit 78 when the id was set, else 75; `start_errors.sh`, unit test |
 | MF-MXL-4 | met | writers only in the own domain |
 | MF-MXL-5 | met | the files are written only when they are missing; unit test |
 | MF-MXL-6 | met | no IPC namespace is shared in the examples or tests |
 | MF-MXL-18 | met | `mxlGarbageCollectFlows` runs only on the own output domain |
 | MF-MXL-7 | met | `video/v210`, `audio/float32`; no alpha, no ancillary data |
 | MF-MXL-8 | met | the flow id contains the format; README, "Flows and labels" |
-| MF-MXL-9 | gap | configurable, but the default is 1 s (the egress repeats a frame from the source's ring; the own default is older than the contract), and the name differs (MF-CFG-6) |
+| MF-MXL-9 | gap | configurable, but the default is 1 s (the egress repeats a frame from the source's ring; the own default is older than the contract) |
 | MF-MXL-10 | met | README, "Flows and labels" |
 | MF-MXL-11 | met | one grain (`MxlAudioWriter`), video 1 |
 | MF-MXL-12 | met | `tests/integration/reopen.sh` (also two directories with one domain id and dead files, in both directions, and copied flow files), plus the lab table of the pull request that added this file |
-| MF-MXL-13 | met | `egress_repeated_frames_total`, `egress_slate_frames_total`, `egress_audio_silent_grains_total`; `tests/integration/egress_gaps.sh` |
+| MF-MXL-13 | met | `egress_repeated_frames_total`, `egress_slate_frames_total`, `egress_audio_silent_grains_total`, `input_missing_samples_total`; `tests/integration/egress_gaps.sh` |
 | MF-MXL-14 | met | `egress.read_offset_grains`; 4 grains more for a mirror |
 | MF-MXL-15 | met | commit 218ddaa, `docker/Dockerfile` |
 | MF-MXL-16 | met | the pin is in the README and in the image label |
@@ -91,7 +86,7 @@ Class: **gateway** (SRT to and from MXL), permanent or per production.
 | MF-NMOS-7 | met | node and device; lab, with a registry |
 | MF-NMOS-8 | met | `<channel label>:Video`, `:Audio <n>` |
 | MF-NMOS-9 | met | README, "Flows and labels" |
-| MF-NMOS-10 | gap | two channels can have the same label; then labels and group hints are equal too. Several audio outputs of one ingest share the label `<label> audio` (their group hints differ) |
+| MF-NMOS-10 | gap | two channels can have the same label; then labels and group hints are equal too. The gateway warns in the log and the UI and does not refuse it. Several audio outputs of one ingest share the label `<label> audio` (their group hints differ) |
 | MF-NMOS-11 | met | `tests/integration/nmos_rename.sh`. The UI does not warn (SHOULD) |
 | MF-NMOS-12 | met | the ports come from the channels in the configuration file or the UI; README, "Flows and labels" |
 | MF-NMOS-13 | met | README, "Run" |
@@ -103,11 +98,11 @@ Class: **gateway** (SRT to and from MXL), permanent or per production.
 | MF-NMOS-19 | met | `tests/integration/nmos_state.sh` |
 | MF-NMOS-20 | met | nmos-cpp; `nmos_state.sh` connects this way |
 | MF-NMOS-21 | met | `reopen.sh`; lab: off and on without parameters |
-| MF-NMOS-22 | gap | receivers and senders agree (`nmos_state.sh`), but a sender with `master_enable: false` keeps writing its flow |
+| MF-NMOS-22 | met | receivers: `nmos_state.sh`; a sender with `master_enable: false` stops writing and its flow is removed: `tests/integration/sender_switch.sh` |
 | MF-NMOS-23 | met | accepted; state `no_signal` until the flow is there; README |
-| MF-NMOS-24 | met | `STATE_DIR/routes.json`; `nmos_state.sh` |
+| MF-NMOS-24 | met | `STATE_DIR/routes.json` and `senders.json`; `nmos_state.sh`, `sender_switch.sh` |
 | MF-NMOS-25 | met | no IS-05 client in the code |
-| MF-NMOS-26 | gap | receivers: met. Sender with `master_enable: false`: see MF-NMOS-22 |
+| MF-NMOS-26 | met | receivers: `nmos_state.sh`; senders: `sender_switch.sh` |
 | MF-NMOS-27 | met | answers at once in the tests; the media work is in other threads |
 
 ## 6 Network and ports
@@ -127,7 +122,7 @@ Class: **gateway** (SRT to and from MXL), permanent or per production.
 
 | Id | Status | Evidence |
 | --- | --- | --- |
-| MF-HLT-1 | gap | 200 while the process answers; it does not look at the media threads. It does not depend on anything external |
+| MF-HLT-1 | met | 503 when the ingest or egress loop of a channel has not moved for 10 s, with its name; nothing external counts; `tests/integration/liveness.sh`. The SRT threads are not watched, because they wait for their input |
 | MF-HLT-2 | met | `tests/integration/readiness.sh`. "Registered" is what the Query API says: after an unclean stop, the old entry of the same node counts until the registry drops it |
 | MF-HLT-3 | met | `readiness.sh` runs without an SRT peer |
 | MF-HLT-4 | gap | `/livez` and `/readyz` only read values in memory, and the web port keeps at most 256 connections. The NMOS port (nmos-cpp) has no connection limit, so many idle clients there can use up the file descriptors (not measured here); `tests/integration/ui_slow_client.sh` |
@@ -151,8 +146,8 @@ Class: **gateway** (SRT to and from MXL), permanent or per production.
 | --- | --- | --- |
 | MF-STA-1 | met | `STATE_DIR`; the configuration file is where `SRTGW_CONFIG_FILE` points |
 | MF-STA-2 | met | only operator state |
-| MF-STA-3 | met | the configuration file and `routes.json`; README, "Run" |
-| MF-STA-4 | met | both are read at the start |
+| MF-STA-3 | met | the configuration file, `routes.json` and `senders.json`; README, "Run" |
+| MF-STA-4 | met | all are read at the start |
 | MF-STA-5 | met | `replaceFile`: write, fsync, rename |
 | MF-STA-6 | met | the environment wins, and an address that was found on the host is not saved. The configuration file also has copies of all settings, with paths and an address that was set (SHOULD NOT) |
 | MF-STA-7 | met | unknown fields are ignored, missing ones get the default. No format version (SHOULD) |
@@ -275,12 +270,12 @@ Class: **gateway** (SRT to and from MXL), permanent or per production.
 
 | Id | Status | Evidence |
 | --- | --- | --- |
-| MF-REL-1 | met | `container.yaml` refuses a tag that exists |
+| MF-REL-1 | met | `container.yaml` refuses a tag that exists; no moving `X.Y`, `X` or `latest` |
 | MF-REL-2 | met | CHANGELOG |
 | MF-REL-3 | met | `container.yaml` |
-| MF-REL-4 | gap | the release image is built by CI and runs the unit tests, but the integration tests run in another workflow that does not block it |
+| MF-REL-4 | met | a tag runs all unit and integration tests of `ci.yaml` first; the image is built only when they pass (`container.yaml`). This path runs for the first time with the next release |
 | MF-REL-5 | met | `ci.sh`, `readiness.sh`, `shutdown.sh`, `nmos_state.sh`. The removal of the own domain: unit test, `shutdown.sh` and `overlap.sh` |
-| MF-REL-6 | met | README, CHANGELOG, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `deploy/` |
+| MF-REL-6 | met | README, CHANGELOG, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `THIRD_PARTY_LICENSES.md`, `deploy/` |
 | MF-REL-7 | met | examples use `example` names; test addresses are private ranges |
 | MF-REL-8 | gap | the release has the CHANGELOG section, digest and manifests; MXL commit and "what was tested" are not a fixed part |
 | MF-REL-9 | n/a | a rule for the release process, not for the repository |
