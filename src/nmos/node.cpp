@@ -62,8 +62,8 @@ public:
         : next_(next)
     {
     }
-    // The message with the address has the lowest level.
-    bool pertinent(slog::severity) const override { return true; }
+    // The message with the address has the lowest level. Other messages are built only when they are logged.
+    bool pertinent(slog::severity level) const override { return level == slog::severities::too_much_info || next_.pertinent(level); }
     void log(slog::log_message const& message) const override
     {
         auto& stream = const_cast<slog::log_message&>(message).stream();
