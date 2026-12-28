@@ -98,7 +98,7 @@ Class: **gateway** (SRT to and from MXL), permanent or per production.
 | MF-NMOS-19 | met | `tests/integration/nmos_state.sh` |
 | MF-NMOS-20 | met | nmos-cpp; `nmos_state.sh` connects this way |
 | MF-NMOS-21 | met | `reopen.sh`; lab: off and on without parameters |
-| MF-NMOS-22 | met | receivers: `nmos_state.sh`; a sender with `master_enable: false` stops writing and its flow is removed: `tests/integration/sender_switch.sh` |
+| MF-NMOS-22 | met | receivers: `nmos_state.sh`; a sender with `master_enable: false` stops writing and its flow is removed, also after a stop and start of the channel: `tests/integration/sender_switch.sh`. Switching the video at 2160p50 and 1 s history, and at 1080p50: no gap in the audio of the channel (lab, December 2026) |
 | MF-NMOS-23 | met | accepted; state `no_signal` until the flow is there; README |
 | MF-NMOS-24 | met | `STATE_DIR/routes.json` and `senders.json`; `nmos_state.sh`, `sender_switch.sh` |
 | MF-NMOS-25 | met | no IS-05 client in the code |

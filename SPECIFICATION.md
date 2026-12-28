@@ -118,7 +118,10 @@ Repository layout as the siblings (`.github/workflows`, `cmake`, `deploy`,
   id; `true` opens a writer for the same id, first grain within 1 s. An activation without
   `master_enable` changes nothing. Staged, active and the IS-04 subscription agree.
   `STATE_DIR/senders.json` keeps the senders that are off (`{"off":{"<channel>":["video",
-  "audio 1"]}}`). A stopped channel refuses `true` with 400.
+  "audio 1"]}}`). A stopped channel refuses `true` with 400 and keeps `false` for its next
+  start; the staged `master_enable` is what the controller wants, `active` what is written.
+  Flows are opened and removed outside the clock thread (`IngestWriters`), so switching a
+  large video does not hold up the audio of the channel.
 - **Egress channel** → one video receiver and one audio receiver (grouped).
   Activation is accepted even if the domain or flow is not on disk yet (`waiting`,
   retry with backoff); the IS-04 `subscription` is updated on every activation.

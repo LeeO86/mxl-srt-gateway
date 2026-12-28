@@ -101,7 +101,7 @@ the secret; they are never logged and are omitted from the API unless
 | `MXL_DOMAIN_SCAN_PATH` | `/Volumes/mxl` | parent of every domain directory, mirrors included |
 | `MXL_OUTPUT_DOMAIN_DIR` | `/Volumes/mxl/srtgw-<seed>` | this function's domain, created if missing |
 | `MXL_OUTPUT_DOMAIN_ID` | UUIDv5 from `NMOS_SEED` | stable domain id. An existing `domain_def.json` with a different id is not overwritten: exit 78 when this id was set, 75 when it is the default |
-| `MXL_HISTORY_DURATION_MS` | `1000` | `history_duration` written when this process creates `options.json`. `MXL_HISTORY_DURATION_NS` (in ns, the name the other media functions use) and `SRTGW_HISTORY_DURATION_NS` (the old name) are the same setting; names set in the environment must agree, otherwise exit 78 |
+| `MXL_HISTORY_DURATION_MS` | `1000` | `history_duration` written when this process creates `options.json`; a whole number above 0. `MXL_HISTORY_DURATION_NS` (in ns, the name the other media functions use) and `SRTGW_HISTORY_DURATION_NS` (the old name) are the same setting; names set in the environment must agree, otherwise exit 78 |
 | `MXL_CLEANUP_ON_EXIT` | `false` | on SIGTERM, delete only this function's output domain directory (not when another domain is inside it or another process still writes a flow in it) |
 | `STATE_DIR` | `/config` | writable state directory |
 | `SHUTDOWN_TIMEOUT_S` | `10` | bound on SIGTERM work |
@@ -320,8 +320,10 @@ connected, its status stays visible, the other senders of the channel go on, and
 sender stays in the NMOS registry with its flow id. `master_enable: true` writes the
 same flow id again, with the first grain within a second. The state survives a restart
 (`STATE_DIR/senders.json`) and does not change `/readyz`. The channel status has it in
-`senders`, the UI shows the sender as "off by NMOS". A stopped channel refuses
-`master_enable: true` (400): start the channel first.
+`senders`, the UI shows the sender as "off by NMOS". While a channel is stopped its
+senders are not active; `master_enable: true` is refused then (400, start the channel
+first), `false` is kept for its next start. The log has `sender_enabled` and
+`sender_disabled` with the address of the client.
 
 Shared memory per ingest and second of history (`MXL_HISTORY_DURATION_MS`): video
 5.5 MB per 1080-line frame, about 280 MB at 1080p50; audio about 0.4 MB per
