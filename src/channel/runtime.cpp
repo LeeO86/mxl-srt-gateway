@@ -42,6 +42,21 @@ std::string senderName(std::size_t output)
 {
     return output == 0 ? "video" : "audio " + std::to_string(output);
 }
+
+FlowRoute readRoute(picojson::value const& value)
+{
+    FlowRoute route;
+    route.active = json::fieldBool(value, "active", false);
+    route.domainId = json::fieldString(value, "domain_id", "");
+    route.flowId = json::fieldString(value, "flow_id", "");
+    route.senderId = json::fieldString(value, "sender_id", "");
+    return route;
+}
+
+bool sameRoute(FlowRoute const& a, FlowRoute const& b)
+{
+    return a.active == b.active && a.domainId == b.domainId && a.flowId == b.flowId && a.senderId == b.senderId;
+}
 } // namespace
 
 ChannelManager::ChannelManager(ConfigStore& store)
@@ -82,23 +97,15 @@ void ChannelManager::loadRoutes()
         log::warn("routes_unreadable", {{"path", path}});
         return;
     }
-    auto read = [](picojson::value const& value) {
-        FlowRoute route;
-        route.active = json::fieldBool(value, "active", false);
-        route.domainId = json::fieldString(value, "domain_id", "");
-        route.flowId = json::fieldString(value, "flow_id", "");
-        route.senderId = json::fieldString(value, "sender_id", "");
-        return route;
-    };
     for (auto const& item : root.get<picojson::object>())
     {
         if (json::has(item.second, "video"))
         {
-            videoRoutes_[item.first] = read(*json::field(item.second, "video"));
+            videoRoutes_[item.first] = readRoute(*json::field(item.second, "video"));
         }
         if (json::has(item.second, "audio"))
         {
-            audioRoutes_[item.first] = read(*json::field(item.second, "audio"));
+            audioRoutes_[item.first] = readRoute(*json::field(item.second, "audio"));
         }
     }
     log::info("routes_loaded", {{"path", path}});
@@ -593,6 +600,99 @@ bool ChannelManager::senderOn(ChannelConfig const& channel, std::size_t output) 
 {
     std::lock_guard const lock{mu_};
     return channel.enabled && !isOff(channel.id, output);
+}
+
+picojson::value ChannelManager::connections() const
+{
+    auto const config = store_.config();
+    std::lock_guard const lock{mu_};
+    std::string error;
+    auto routes = json::parse(routesJson(), &error);
+    auto off = *json::field(json::parse(sendersJson(), &error), "off");
+    // What a deleted channel had is not a connection any more.
+    for (auto* items : {&routes.get<picojson::object>(), &off.get<picojson::object>()})
+    {
+        std::erase_if(*items, [&](auto const& item) {
+            return std::none_of(config.channels.begin(), config.channels.end(), [&](ChannelConfig const& channel) { return channel.id == item.first; });
+        });
+    }
+    picojson::object out;
+    out["receivers"] = routes;
+    out["senders_off"] = off;
+    return picojson::value(out);
+}
+
+std::string ChannelManager::checkConnections(picojson::value const& document)
+{
+    auto const connections = json::field(document, "connections");
+    auto const receivers = connections ? json::field(*connections, "receivers") : std::nullopt;
+    auto const off = connections ? json::field(*connections, "senders_off") : std::nullopt;
+    if (!receivers || !receivers->is<picojson::object>() || !off || !off->is<picojson::object>())
+    {
+        return "the document has no connections (receivers and senders_off)";
+    }
+    for (auto const& channel : receivers->get<picojson::object>())
+    {
+        for (char const* essence : {"video", "audio"})
+        {
+            auto const route = json::field(channel.second, essence);
+            bool valid = channel.second.is<picojson::object>() && (!route || (route->is<picojson::object>() && json::has(*route, "active")));
+            for (char const* key : {"active", "domain_id", "flow_id", "sender_id"})
+            {
+                auto const value = route ? json::field(*route, key) : std::nullopt;
+                valid = valid && (!value || (std::string(key) == "active" ? value->is<bool>() : value->is<std::string>()));
+            }
+            if (!valid)
+            {
+                return "connections of " + channel.first + ": " + essence + " needs active (true or false); domain_id, flow_id and sender_id are strings";
+            }
+        }
+    }
+    for (auto const& channel : off->get<picojson::object>())
+    {
+        bool valid = channel.second.is<picojson::array>();
+        for (auto const& name : json::fieldStringList(*off, channel.first))
+        {
+            valid = valid && (name == "video" || name.rfind("audio ", 0) == 0);
+        }
+        if (!valid)
+        {
+            return "senders_off of " + channel.first + " is a list of \"video\", \"audio 1\", ...";
+        }
+    }
+    return {};
+}
+
+void ChannelManager::setConnections(picojson::value const& document)
+{
+    auto const connections = *json::field(document, "connections");
+    auto const receivers = *json::field(connections, "receivers");
+    auto const off = *json::field(connections, "senders_off");
+    for (auto const& channel : store_.config().channels)
+    {
+        if (channel.direction == "egress")
+        {
+            auto const routes = json::field(receivers, channel.id);
+            for (bool const video : {true, false})
+            {
+                auto const current = route(channel.id, video);
+                auto const saved = routes ? json::field(*routes, video ? "video" : "audio") : std::nullopt;
+                auto wanted = saved ? readRoute(*saved) : current;
+                wanted.active = saved && wanted.active;
+                // The same connection goes on without an interruption.
+                if (!sameRoute(wanted, current))
+                {
+                    setRoute(channel.id, video, wanted);
+                }
+            }
+            continue;
+        }
+        auto const names = json::fieldStringList(off, channel.id);
+        for (std::size_t output = 0; output <= channel.audioOutputs.size(); ++output)
+        {
+            setSender(channel.id, output, std::find(names.begin(), names.end(), senderName(output)) == names.end());
+        }
+    }
 }
 
 std::string ChannelManager::stalledThread() const

@@ -460,6 +460,8 @@ corporate firewall. Therefore:
   parameters, the MXL domains and flows on the host (egress source picker).
 - **Status:** health, versions, process, per-channel counters.
 - **Settings:** effective configuration with origins, import/export, `KEY=value` export.
+  The JSON export has the NMOS state in `connections` (`receivers`, `senders_off`); an
+  import sets it only with `?connections=1`. The saved configuration file does not have it.
 - REST under `/api/v1/…` (channels CRUD, status, statistics, config, info,
   domains), WebSocket `/api/v1/events`; `/livez`, `/readyz`, `/statusz`,
   `/metrics` on `WEB_PORT`. `/livez` is 503 when the ingest or egress loop of a channel
@@ -647,7 +649,8 @@ Grafana dashboard in `deploy/grafana/`.
      writer's video grains 20 % are skipped, invalid or 120 ms late; the egress
      sends no slate, keeps its rate, and every AV mark (3 white frames and a
      tone) reaches the ingest behind SRT whole.
-  11. Senders off and on by IS-05 (`tests/integration/sender_switch.sh`), wrong
+  11. Senders off and on by IS-05 (`tests/integration/sender_switch.sh`), the
+     connections in export and import (`connections.sh`), wrong
      settings (`start_errors.sh`) and a media thread that hangs (`liveness.sh`).
 - NMOS conformance: AMWA IS-04-01, IS-05-01, IS-05-02, BCP-007-03-01 (script or CI).
 - Hardware (documented): NVDEC/NVENC on A4000 and L4; number of concurrent

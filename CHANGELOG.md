@@ -15,12 +15,14 @@ A controller can now switch a sender off and on, wrong settings end the start in
 
 ### New
 
+- **The configuration export has the NMOS connections** (`connections`: the MXL source of each egress and the senders that are off). An import ignores them unless it is asked with `?connections=1` or the checkbox in the UI; then it sets them like the document.
+- The GitHub release names the MXL commit and what was tested.
 - Metrics `mxl_srt_gateway_sender_enabled{channel,sender}` and `mxl_srt_gateway_input_missing_samples_total{input}` (audio samples an egress did not get in time from its open flow). Existing metrics are unchanged.
 - The channel status has `senders` (name, id, enabled) and `label_duplicate`. The UI shows a sender that is off as "off by NMOS".
 - Two channels with the same label give a warning in the log (`channel_label_duplicate`) and in the UI. They are still accepted.
 - `THIRD_PARTY_LICENSES.md` lists everything the image ships, and the image has the licence texts in `/usr/share/doc/`.
 - A release image is built only after all unit and integration tests of its commit have passed.
-- Tests `sender_switch.sh`, `start_errors.sh` and `liveness.sh` in `tests/integration/`.
+- Tests `sender_switch.sh`, `connections.sh`, `start_errors.sh` and `liveness.sh` in `tests/integration/`.
 
 ## 1.6.0 (2026-12-28)
 

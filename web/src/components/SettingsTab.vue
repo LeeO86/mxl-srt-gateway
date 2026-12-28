@@ -117,6 +117,15 @@ function onFile(ev) {
   ev.target.files?.[0]?.text().then((t) => (importDraft.text = t));
 }
 const importKind = computed(() => (importDraft.text.trim().startsWith("{") ? "json" : "env"));
+// Only a document from this version's export has them.
+const hasConnections = computed(() => {
+  try {
+    return Boolean(JSON.parse(importDraft.text).connections);
+  } catch {
+    return false;
+  }
+});
+const withConnections = ref(false);
 async function doImport() {
   if (importKind.value === "json") {
     try {
@@ -127,15 +136,18 @@ async function doImport() {
     }
   }
   try {
-    await importConfig(importDraft.text);
+    const connections = hasConnections.value && withConnections.value;
+    await importConfig(importDraft.text, connections);
     importMsg.value = {
       kind: "ok",
       text:
         importKind.value === "json"
-          ? "Imported. The channels apply now; the other settings after a restart. Passphrases the document does not carry were kept."
+          ? "Imported. The channels apply now; the other settings after a restart. Passphrases the document does not carry were kept." +
+            (connections ? " The NMOS connections were set." : "")
           : "Imported. The settings apply after a restart (LOG_LEVEL at once).",
     };
     importDraft.text = "";
+    withConnections.value = false;
     loadExport();
   } catch (e) {
     importMsg.value = { kind: "err", text: e.message };
@@ -191,6 +203,7 @@ const seed = computed(() => live.config?.NMOS_SEED || "srtgw");
       <h3>Export</h3>
       <p class="note">
         Every setting and every channel as one JSON document, without passphrases (<code>passphrase_set</code> tells which channels have one).
+        <code>connections</code> are the MXL sources of the egress channels and the senders switched off by NMOS.
         The copy with passphrases is a download only.
       </p>
       <div class="actions" style="margin-top: 0">
@@ -215,6 +228,10 @@ const seed = computed(() => live.config?.NMOS_SEED || "srtgw");
       </p>
       <input type="file" accept="application/json,.json,.env,text/plain" aria-label="Open an exported file" @change="onFile" />
       <textarea v-model="importDraft.text" aria-label="Exported JSON or KEY=value lines" placeholder='{"WEB_PORT": 8120, "channels": [...]} or LOG_LEVEL=debug' style="margin-top: 0.5rem"></textarea>
+      <label v-if="hasConnections" class="check">
+        <input v-model="withConnections" type="checkbox" />
+        Also set the NMOS connections (a receiver that is not in the document is disconnected)
+      </label>
       <div class="actions">
         <span class="msg" :class="importMsg.kind" style="margin: 0">{{ importMsg.text }}</span>
         <span class="spacer"></span>

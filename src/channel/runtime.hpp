@@ -4,6 +4,7 @@
 #include "media/engine.hpp"
 #include "nmos/ids.hpp"
 #include "ops/metrics.hpp"
+#include "util/jsonutil.hpp"
 
 #include <map>
 #include <memory>
@@ -35,6 +36,12 @@ public:
     // Switched off, its flow is not written; the SRT input stays. Kept in senders.json.
     void setSender(std::string const& id, std::size_t output, bool on);
     [[nodiscard]] bool senderOn(ChannelConfig const& channel, std::size_t output) const;
+    // What NMOS has set: the routes of the receivers and the senders switched off, for the export.
+    [[nodiscard]] picojson::value connections() const;
+    // Why the "connections" of an exported document cannot be used; empty when they can.
+    [[nodiscard]] static std::string checkConnections(picojson::value const& document);
+    // Sets them: a receiver that is not in the document is disconnected, a sender not in it is on.
+    void setConnections(picojson::value const& document);
     // The media thread that has not moved for 10 s, e.g. "tx1 egress"; empty when all do.
     [[nodiscard]] std::string stalledThread() const;
     [[nodiscard]] std::shared_ptr<MxlDomain> outputDomain() const;

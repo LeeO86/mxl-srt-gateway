@@ -366,10 +366,11 @@ export async function saveSettings() {
   return result;
 }
 
-/** POST /api/v1/config/import: a JSON document (as exported) or KEY=value lines. */
-export async function importConfig(text) {
+/** POST /api/v1/config/import: a JSON document (as exported) or KEY=value lines.
+ *  With `connections` also the NMOS connections of the document. */
+export async function importConfig(text, connections = false) {
   const json = text.trim().startsWith("{");
-  const result = await api.post("/api/v1/config/import", text, json ? "application/json" : "text/plain");
+  const result = await api.post(`/api/v1/config/import${connections ? "?connections=1" : ""}`, text, json ? "application/json" : "text/plain");
   live.config = result;
   await refreshChannels();
   return result;

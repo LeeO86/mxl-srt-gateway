@@ -53,6 +53,7 @@ tests/integration/hevc_fields.sh ./build/mxl-srt-gateway
 tests/integration/nmos_state.sh ./build/mxl-srt-gateway
 tests/integration/readiness.sh ./build/mxl-srt-gateway
 tests/integration/sender_switch.sh ./build/mxl-srt-gateway
+tests/integration/connections.sh ./build/mxl-srt-gateway
 tests/integration/start_errors.sh ./build/mxl-srt-gateway
 tests/integration/liveness.sh ./build/mxl-srt-gateway
 tests/integration/ui_slow_client.sh ./build/mxl-srt-gateway
@@ -116,7 +117,7 @@ the secret; they are never logged and are omitted from the API unless
 | `NMOS_HOST_ADDRESS` | first non-loopback IPv4, looked up at every start | address announced on the node, in IS-05, and in the UI request line. Must be an IPv4 literal, not `0.0.0.0`, `127.0.0.1` or a hostname. `SRTGW_PUBLIC_IP` is the same setting |
 | `SRT_PEER_URL_HOST` | empty | host name or IP in the channels' `peer_url` (the copyable `srt://` line) instead of the announced address, e.g. the node's or an edge's name when the announced address is a pod IP that nobody outside the cluster can reach. Only the peer URL uses it |
 | `HOST_ID` | hostname | identity used in the default seed. It is not announced as an address |
-| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
+| `LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug` or `trace` |
 | `SRTGW_CONFIG_FILE` | unset | JSON file of the settings above plus `channels`. When it does not exist yet but its directory does, the gateway starts without channels (error `config_file_missing` in the log and `"config_file_missing": true` in `GET /api/v1/info`) and the first change creates it. Without the directory: exit 78 |
 
 A change of any setting but `LOG_LEVEL` needs a restart (`restart_required` in
@@ -157,7 +158,7 @@ runs on NVDEC or NVENC is its status's `video_codec_hw` (`nvdec`, `nvenc`,
 
 REST, all under `/api/v1`: `GET /status`, `GET /info`, `GET /nmos`,
 `GET /domains`, `GET|PUT /config`, `GET /config/export` (`?format=env`,
-`?secrets=1`), `POST /config/import`, `GET|POST /channels`,
+`?secrets=1`), `POST /config/import` (`?connections=1`), `GET|POST /channels`,
 `GET|PUT|DELETE /channels/:id`, `PUT /channels/:id/matrix`,
 `POST /channels/:id/route`, `GET /channels/:id/status`, `GET /channels/:id/thumbnail`,
 `GET /channels/:id/peer-url` (`?secrets=1`, below),
@@ -330,8 +331,15 @@ channel. It counts towards the memory limit of the gateway's container.
 `POST /api/v1/config/import` replaces the global settings and the whole channel
 list (a document without `channels` removes them), also while channels run; the
 globals then need a restart. Channels that exist keep their passphrases when the
-document has none. The export does not have the IS-05 connections; they are in
-`routes.json`.
+document has none.
+
+The exported document also has `connections`: `receivers` (per egress channel the MXL
+source of `video` and `audio`) and `senders_off` (per ingest channel the senders that
+NMOS switched off). An import leaves the connections alone, because a source can have
+moved since the export. `POST /api/v1/config/import?connections=1` (a checkbox in the UI)
+sets them like the document: a receiver that is not in it is disconnected, a sender that
+is not in it is on, and a connection that is the same goes on without an interruption. A
+document without valid `connections` is then refused with 400 and nothing is changed.
 
 The state of this function against the media function contract is in
 [`docs/contract-conformance.md`](docs/contract-conformance.md).

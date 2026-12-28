@@ -158,10 +158,21 @@ HttpResponse Api::handle(HttpRequest const& request) const
                 {
                     return text(200, configToEnv(store_.config()), "text/plain; charset=utf-8");
                 }
-                return text(200, configToJson(store_.snapshot(), secrets));
+                // Only here: the saved configuration file does not have them.
+                std::string error;
+                auto document = json::parse(configToJson(store_.snapshot(), secrets), &error);
+                document.get<picojson::object>()["connections"] = channels_.connections();
+                return text(200, document.serialize());
             }
             if (path.size() == 4 && path[2] == "config" && path[3] == "import" && request.method == "POST")
             {
+                bool const connections = request.query.find("connections=1") != std::string::npos || request.query.find("connections=true") != std::string::npos;
+                std::string error;
+                auto const document = connections ? json::parse(request.body, &error) : picojson::value();
+                if (auto const wrong = connections ? ChannelManager::checkConnections(document) : ""; !wrong.empty())
+                {
+                    return text(400, "{\"error\":\"" + log::jsonEscape(wrong) + "\"}");
+                }
                 if (!request.body.empty() && request.body.front() != '{' && request.body.front() != '[')
                 {
                     store_.importEnv(request.body);
@@ -169,6 +180,10 @@ HttpResponse Api::handle(HttpRequest const& request) const
                 else
                 {
                     store_.importJson(request.body);
+                }
+                if (connections)
+                {
+                    channels_.setConnections(document);
                 }
                 return text(200, configToJson(store_.snapshot(), false));
             }
