@@ -29,7 +29,7 @@ inline bool tooDeep(std::string const& text)
         }
         else if (c == '[' || c == '{')
         {
-            if (++depth > 100)
+            if (++depth > 64)
             {
                 return true;
             }

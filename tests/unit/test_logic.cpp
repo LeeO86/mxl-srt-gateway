@@ -1805,10 +1805,19 @@ TEST_CASE("a malformed HTTP request gets an answer and does not end the process"
 TEST_CASE("deeply nested JSON is refused and does not end the process")
 {
     std::string error;
-    json::parse(std::string(1000000, '['), &error);
+    json::parse(std::string(100000, '['), &error);
     CHECK_FALSE(error.empty());
-    CHECK(json::parse("{\"a\":" + std::string(99, '[') + std::string(99, ']') + "}", &error).is<picojson::object>());
+    std::string objects;
+    for (int i = 0; i < 60000; ++i)
+    {
+        objects += "{\"a\":";
+    }
+    json::parse(objects, &error);
+    CHECK_FALSE(error.empty());
+    CHECK(json::parse(std::string(64, '[') + std::string(64, ']'), &error).is<picojson::array>());
     CHECK(error.empty());
+    json::parse(std::string(65, '[') + std::string(65, ']'), &error);
+    CHECK_FALSE(error.empty());
     // Brackets inside a string do not count.
     CHECK(json::parse("[\"\\\"" + std::string(200, '[') + "\"]", &error).is<picojson::array>());
     CHECK(error.empty());
