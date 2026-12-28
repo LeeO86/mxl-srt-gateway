@@ -131,6 +131,15 @@ sleep 2
 check_moving "first flow"
 check_audio "first flow"
 
+# A route request that is broken or has a wrong type gets 400 and changes nothing.
+before="$(count '"event":"route_updated"')"
+for body in '{"video_flow":' '[]' '' '{"video_flow":5}' "{\"video_active\":\"no\",\"video_flow\":\"$VIDEO\"}" "{\"video_flow\":\"$VIDEO\",\"audio_domain\":{}}"; do
+  code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/channels/tx1/route" -H 'content-type: application/json' -d "$body")"
+  [ "$code" = 400 ] || { echo "route request '$body': $code, not 400" >&2; exit 1; }
+done
+[ "$(count '"event":"route_updated"')" = "$before" ] || { echo "a bad route request changed the route" >&2; exit 1; }
+check_moving "after bad route requests"
+
 # The writer restarts: same flow ids, new files.
 stop_writer
 start_writer

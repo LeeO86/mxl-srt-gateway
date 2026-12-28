@@ -8,6 +8,7 @@
 #include "media/slate.hpp"
 #include "media/v210.hpp"
 #include "nmos/ids.hpp"
+#include "ops/httpserver.hpp"
 #include "ops/metrics.hpp"
 #include "ops/widgets.hpp"
 #include "srt/access.hpp"
@@ -28,9 +29,14 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <stdexcept>
+#include <thread>
 
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <sys/file.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 using namespace srtgw;
@@ -1764,4 +1770,110 @@ TEST_CASE("the channel status names the video codec's hardware")
     CHECK(videoCodecHw("", "hevc_nvenc") == "nvenc");
     CHECK(videoCodecHw("", "libx264") == "none");
     CHECK(videoCodecHw("", "").empty());
+}
+
+TEST_CASE("a malformed HTTP request gets an answer and does not end the process")
+{
+    HttpServer server;
+    server.setHandler([](HttpRequest const& request) {
+        if (request.path == "/throws")
+        {
+            throw std::out_of_range("stoi");
+        }
+        return HttpResponse{200, "text/plain", "body=" + request.body, {}};
+    });
+    REQUIRE(server.start(0));
+    // Sends the request and returns the whole reply.
+    auto const ask = [&server](std::string const& path, std::string const& header, std::string const& body) {
+        int const fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(static_cast<uint16_t>(server.port()));
+        REQUIRE(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+        auto const text = "POST " + path + " HTTP/1.1\r\n" + header + "\r\n" + body;
+        ::send(fd, text.data(), text.size(), MSG_NOSIGNAL);
+        std::string reply;
+        char buf[1024];
+        for (ssize_t n = 0; (n = ::recv(fd, buf, sizeof(buf), 0)) > 0;)
+        {
+            reply.append(buf, static_cast<std::size_t>(n));
+        }
+        ::close(fd);
+        return reply;
+    };
+    for (std::string const value : {"abc", "-1", "+2", "5 x", "1e9", "0x2", "1048577", "4294967296", "99999999999999999999999"})
+    {
+        CHECK_MESSAGE(ask("/", "Content-Length: " + value + "\r\n", "").starts_with("HTTP/1.1 400 "), value);
+    }
+    CHECK(ask("/throws", "", "").starts_with("HTTP/1.1 500 "));
+    CHECK(ask("/", "Content-Length: 2\r\n", "{}more").ends_with("body={}"));
+    CHECK(ask("/", "CONTENT-LENGTH: 2 \r\n", "{}").ends_with("body={}"));
+    CHECK(ask("/", "Content-Length:\r\n", "").ends_with("body="));
+    CHECK(ask("/", "", "").ends_with("body="));
+}
+
+TEST_CASE("idle HTTP connections make room, one in use stays")
+{
+    HttpServer server;
+    server.setHandler([](HttpRequest const&) { return HttpResponse{200, "text/plain", "ok", {}}; });
+    REQUIRE(server.start(0));
+    auto const open = [&server](std::string const& text) {
+        int const fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(static_cast<uint16_t>(server.port()));
+        REQUIRE(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+        ::send(fd, text.data(), text.size(), MSG_NOSIGNAL);
+        timeval wait{};
+        wait.tv_sec = 5;
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+        return fd;
+    };
+    char buf[1024];
+    int const page = open("GET /api/v1/events HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: x\r\n\r\n");
+    CHECK(::recv(page, buf, sizeof(buf), 0) > 0);
+    std::vector<int> idle;
+    for (int i = 0; i < 400; ++i)
+    {
+        idle.push_back(open(""));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    int const asking = open("GET / HTTP/1.1\r\n\r\n");
+    auto const n = ::recv(asking, buf, sizeof(buf), 0);
+    CHECK(std::string(buf, static_cast<std::size_t>(std::max<ssize_t>(n, 0))).starts_with("HTTP/1.1 200 "));
+    // The oldest idle one was closed, the newest not, and the page still gets its updates.
+    CHECK(::recv(idle.front(), buf, sizeof(buf), 0) == 0);
+    CHECK(::recv(idle.back(), buf, sizeof(buf), MSG_DONTWAIT) < 0);
+    server.broadcast("update");
+    CHECK(::recv(page, buf, sizeof(buf), 0) == 8);
+    server.stop();
+    for (int const fd : idle)
+    {
+        ::close(fd);
+    }
+    ::close(asking);
+    ::close(page);
+}
+
+TEST_CASE("deeply nested JSON is refused and does not end the process")
+{
+    std::string error;
+    json::parse(std::string(100000, '['), &error);
+    CHECK_FALSE(error.empty());
+    std::string objects;
+    for (int i = 0; i < 60000; ++i)
+    {
+        objects += "{\"a\":";
+    }
+    json::parse(objects, &error);
+    CHECK_FALSE(error.empty());
+    CHECK(json::parse(std::string(64, '[') + std::string(64, ']'), &error).is<picojson::array>());
+    CHECK(error.empty());
+    json::parse(std::string(65, '[') + std::string(65, ']'), &error);
+    CHECK_FALSE(error.empty());
+    // Brackets inside a string do not count.
+    CHECK(json::parse("[\"\\\"" + std::string(200, '[') + "\"]", &error).is<picojson::array>());
+    CHECK(error.empty());
 }

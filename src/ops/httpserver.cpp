@@ -13,8 +13,11 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <cstring>
 #include <deque>
+#include <exception>
+#include <optional>
 #include <sstream>
 
 namespace srtgw
@@ -36,20 +39,31 @@ bool sendAll(int fd, std::string const& data)
     return true;
 }
 
-std::string readHeaders(int fd)
+// Open connections. Each one costs a file descriptor and a thread, so clients that connect and send
+// nothing could take the probes away.
+constexpr std::size_t kMaxConnections = 256;
+// What a connection does; makeRoom() closes them in this order and leaves the others alone.
+constexpr int kWaiting = 0; // for the client's request
+constexpr int kWebSocket = 1;
+constexpr int kAnswering = 2;
+constexpr int kClosing = 3;
+
+// The largest request body; a configuration document has a few kilobytes.
+constexpr std::size_t kMaxBodyBytes = 1024 * 1024;
+
+// The Content-Length header (0 without one), or nothing when it is not a plain number or too large.
+std::optional<std::size_t> bodyLength(HttpRequest const& request)
 {
-    std::string data;
-    char buf[2048];
-    while (data.find("\r\n\r\n") == std::string::npos && data.size() < 1024 * 1024)
+    auto text = request.header("Content-Length");
+    text.erase(0, text.find_first_not_of(" \t"));
+    text.erase(text.find_last_not_of(" \t") + 1);
+    std::size_t length = 0;
+    auto const [end, error] = std::from_chars(text.data(), text.data() + text.size(), length);
+    if (!text.empty() && (error != std::errc{} || end != text.data() + text.size() || length > kMaxBodyBytes))
     {
-        auto const n = ::recv(fd, buf, sizeof(buf), 0);
-        if (n <= 0)
-        {
-            break;
-        }
-        data.append(buf, buf + n);
+        return std::nullopt;
     }
-    return data;
+    return length;
 }
 
 // A UI client that falls this far behind is dropped; its page reconnects by itself.
@@ -198,13 +212,27 @@ void HttpServer::stop()
     {
         thread_.join();
     }
-    // Wakes the clients' threads; each closes its own socket.
-    std::lock_guard const lock{clientsMu_};
-    for (auto const& client : clients_)
+    // Wakes the threads that wait for a client; each closes its own socket. They use this object, so
+    // they get up to 1 s to end.
+    for (int i = 0; i < 100; ++i)
     {
-        ::shutdown(client->fd, SHUT_RDWR);
+        {
+            std::lock_guard const lock{connectionsMu_};
+            if (connections_.empty())
+            {
+                break;
+            }
+            for (auto& item : connections_)
+            {
+                if (item.second.use <= kWebSocket)
+                {
+                    item.second.use = kClosing;
+                    ::shutdown(item.first, SHUT_RDWR);
+                }
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    clients_.clear();
 }
 
 int HttpServer::port() const
@@ -302,6 +330,67 @@ void HttpServer::serveWebSocket(WsClient& client)
     }
 }
 
+long HttpServer::receive(int fd, char* buffer, std::size_t size)
+{
+    auto const n = ::recv(fd, buffer, size, 0);
+    std::lock_guard const lock{connectionsMu_};
+    connections_[fd].lastData = std::chrono::steady_clock::now();
+    return n;
+}
+
+std::string HttpServer::readHeaders(int fd)
+{
+    std::string data;
+    char buf[2048];
+    while (data.find("\r\n\r\n") == std::string::npos && data.size() < 1024 * 1024)
+    {
+        auto const n = receive(fd, buf, sizeof(buf));
+        if (n <= 0)
+        {
+            break;
+        }
+        data.append(buf, buf + n);
+    }
+    return data;
+}
+
+// Closes the quietest connection when there are too many: one that waits for its request before a
+// WebSocket, and never one that gets its answer.
+void HttpServer::makeRoom()
+{
+    std::lock_guard const lock{connectionsMu_};
+    std::size_t open = 0;
+    auto quietest = connections_.end();
+    for (auto it = connections_.begin(); it != connections_.end(); ++it)
+    {
+        open += it->second.use != kClosing ? 1 : 0;
+        if (it->second.use <= kWebSocket && (quietest == connections_.end() || std::pair(it->second.use, it->second.lastData) <
+                                                                                   std::pair(quietest->second.use, quietest->second.lastData)))
+        {
+            quietest = it;
+        }
+    }
+    if (open >= kMaxConnections && quietest != connections_.end())
+    {
+        quietest->second.use = kClosing;
+        ::shutdown(quietest->first, SHUT_RDWR); // wakes its thread, which closes it
+    }
+}
+
+void HttpServer::setUse(int fd, int use)
+{
+    std::lock_guard const lock{connectionsMu_};
+    auto& connection = connections_[fd];
+    connection.use = connection.use == kClosing ? kClosing : use;
+}
+
+void HttpServer::closeConnection(int fd)
+{
+    std::lock_guard const lock{connectionsMu_};
+    connections_.erase(fd);
+    ::close(fd);
+}
+
 void HttpServer::acceptLoop()
 {
     while (running_.load())
@@ -316,7 +405,14 @@ void HttpServer::acceptLoop()
         int const fd = ::accept(listenFd_, nullptr, nullptr);
         if (fd < 0)
         {
+            // No file descriptor left: poll() says "ready" at once, so wait a little.
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
             continue;
+        }
+        makeRoom();
+        {
+            std::lock_guard const lock{connectionsMu_};
+            connections_[fd] = {kWaiting, std::chrono::steady_clock::now()};
         }
         // Normal replies: a client that does not take the reply within 2 s is given up.
         timeval timeout{};
@@ -332,7 +428,7 @@ void HttpServer::handle(int fd)
     auto const split = raw.find("\r\n\r\n");
     if (split == std::string::npos)
     {
-        ::close(fd);
+        closeConnection(fd);
         return;
     }
     std::string const head = raw.substr(0, split);
@@ -359,7 +455,6 @@ void HttpServer::handle(int fd)
         request.query = target.substr(query + 1);
     }
     std::string line;
-    int contentLength = 0;
     while (std::getline(lines, line))
     {
         if (!line.empty() && line.back() == '\r')
@@ -378,26 +473,32 @@ void HttpServer::handle(int fd)
             value.erase(value.begin());
         }
         request.headers.emplace_back(name, value);
-        if (name == "Content-Length" || name == "content-length")
-        {
-            contentLength = std::stoi(value);
-        }
     }
-    while (static_cast<int>(body.size()) < contentLength)
+    auto const contentLength = bodyLength(request);
+    if (!contentLength)
+    {
+        std::string const text = "{\"error\":\"bad Content-Length or body above 1 MiB\"}";
+        sendAll(fd, "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " +
+                        std::to_string(text.size()) + "\r\nConnection: close\r\n\r\n" + text);
+        closeConnection(fd);
+        return;
+    }
+    while (body.size() < *contentLength)
     {
         char buf[4096];
-        auto const n = ::recv(fd, buf, sizeof(buf), 0);
+        auto const n = receive(fd, buf, sizeof(buf));
         if (n <= 0)
         {
             break;
         }
         body.append(buf, buf + n);
     }
-    if (contentLength > 0 && static_cast<int>(body.size()) > contentLength)
+    if (*contentLength > 0 && body.size() > *contentLength)
     {
-        body.resize(static_cast<std::size_t>(contentLength));
+        body.resize(*contentLength);
     }
     request.body = std::move(body);
+    setUse(fd, kAnswering);
 
     auto const upgrade = request.header("Upgrade");
     if (request.path == "/api/v1/events" && (upgrade == "websocket" || upgrade == "WebSocket"))
@@ -407,7 +508,7 @@ void HttpServer::handle(int fd)
         std::string response = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n";
         if (!sendAll(fd, response))
         {
-            ::close(fd);
+            closeConnection(fd);
             return;
         }
         auto client = std::make_shared<WsClient>();
@@ -417,16 +518,30 @@ void HttpServer::handle(int fd)
             std::lock_guard const lock{clientsMu_};
             clients_.push_back(client);
         }
+        setUse(fd, kWebSocket);
         serveWebSocket(*client);
         {
             std::lock_guard const lock{clientsMu_};
             clients_.erase(std::remove(clients_.begin(), clients_.end(), client), clients_.end());
         }
-        ::close(fd);
+        closeConnection(fd);
         return;
     }
 
-    HttpResponse response = handler_ ? handler_(request) : HttpResponse{404, "text/plain", "not found", {}};
+    HttpResponse response{404, "text/plain", "not found", {}};
+    try
+    {
+        if (handler_)
+        {
+            response = handler_(request);
+        }
+    }
+    catch (std::exception const& ex)
+    {
+        // This thread has nobody above it: an exception that leaves it ends the process.
+        log::error("http_request_failed", {{"path", request.path}, {"error", ex.what()}});
+        response = HttpResponse{500, "application/json; charset=utf-8", "{\"error\":\"internal error\"}", {}};
+    }
     std::ostringstream out;
     char const* reason = "OK";
     if (response.status == 400)
@@ -460,6 +575,6 @@ void HttpServer::handle(int fd)
     out << "\r\n";
     sendAll(fd, out.str());
     sendAll(fd, response.body);
-    ::close(fd);
+    closeConnection(fd);
 }
 } // namespace srtgw

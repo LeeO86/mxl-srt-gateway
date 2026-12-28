@@ -9,10 +9,43 @@
 
 namespace srtgw::json
 {
+// True when arrays and objects are nested deeper than any document of ours. picojson calls itself
+// for every level, so a long row of '[' would use up the stack and end the process.
+inline bool tooDeep(std::string const& text)
+{
+    int depth = 0;
+    bool inString = false;
+    for (std::size_t i = 0; i < text.size(); ++i)
+    {
+        char const c = text[i];
+        if (inString)
+        {
+            i += c == '\\' ? 1 : 0;
+            inString = c != '"';
+        }
+        else if (c == '"')
+        {
+            inString = true;
+        }
+        else if (c == '[' || c == '{')
+        {
+            if (++depth > 64)
+            {
+                return true;
+            }
+        }
+        else if (c == ']' || c == '}')
+        {
+            --depth;
+        }
+    }
+    return false;
+}
+
 inline picojson::value parse(std::string const& text, std::string* err)
 {
     picojson::value value;
-    auto const message = picojson::parse(value, text);
+    std::string const message = tooDeep(text) ? "nested too deeply" : picojson::parse(value, text);
     if (err != nullptr)
     {
         *err = message;
