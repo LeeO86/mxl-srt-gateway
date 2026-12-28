@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <utility>
 
 namespace srtgw
 {
@@ -35,6 +36,11 @@ double readCpuSeconds()
     timespec ts{};
     ::clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
     return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) / 1e9;
+}
+
+std::string senderName(std::size_t output)
+{
+    return output == 0 ? "video" : "audio " + std::to_string(output);
 }
 } // namespace
 
@@ -136,25 +142,79 @@ std::string ChannelManager::routesJson() const
 
 void ChannelManager::saveRoutes() const
 {
+    saveState("routes", &ChannelManager::routesJson);
+}
+
+void ChannelManager::loadSenders()
+{
+    auto const path = store_.config().stateDir + "/senders.json";
+    std::ifstream in(path);
+    if (!in)
+    {
+        return;
+    }
+    std::stringstream buffer;
+    buffer << in.rdbuf();
+    std::string error;
+    auto const root = json::parse(buffer.str(), &error);
+    auto const off = json::field(root, "off");
+    if (!error.empty() || !off || !off->is<picojson::object>())
+    {
+        log::warn("senders_unreadable", {{"path", path}});
+        return;
+    }
+    for (auto const& item : off->get<picojson::object>())
+    {
+        for (auto const& name : json::fieldStringList(*off, item.first))
+        {
+            sendersOff_[item.first].insert(name);
+        }
+    }
+}
+
+std::string ChannelManager::sendersJson() const
+{
+    picojson::object off;
+    for (auto const& item : sendersOff_)
+    {
+        picojson::array names;
+        for (auto const& name : item.second)
+        {
+            names.emplace_back(name);
+        }
+        off[item.first] = picojson::value(names);
+    }
+    picojson::object root;
+    root["off"] = picojson::value(off);
+    return picojson::value(root).serialize();
+}
+
+void ChannelManager::saveSenders() const
+{
+    saveState("senders", &ChannelManager::sendersJson);
+}
+
+void ChannelManager::saveState(std::string const& name, std::string (ChannelManager::*content)() const) const
+{
     auto const dir = store_.config().stateDir;
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     if (ec)
     {
-        log::warn("routes_not_saved", {{"path", dir}, {"error", ec.message()}});
+        log::warn(name + "_not_saved", {{"path", dir}, {"error", ec.message()}});
         return;
     }
-    auto const path = dir + "/routes.json";
-    std::lock_guard const fileLock{routesFileMu_};
+    auto const path = dir + "/" + name + ".json";
+    std::lock_guard const fileLock{stateFileMu_};
     std::string text;
     {
         std::lock_guard const lock{mu_};
-        text = routesJson();
+        text = (this->*content)();
     }
     std::string error;
     if (!replaceFile(path, text + "\n", &error))
     {
-        log::warn("routes_not_saved", {{"path", path}, {"error", error}});
+        log::warn(name + "_not_saved", {{"path", path}, {"error", error}});
     }
 }
 
@@ -178,6 +238,7 @@ void ChannelManager::start()
     stop_.store(false);
     ready_.store(true);
     loadRoutes();
+    loadSenders();
     for (auto const& channel : config.channels)
     {
         if (channel.enabled)
@@ -275,6 +336,10 @@ void ChannelManager::launch(ChannelConfig const& channel)
         slots_[id] = std::move(slot);
         ingest = slots_[id].ingest.get();
         egress = slots_[id].egress.get();
+        for (std::size_t output = 0; ingest != nullptr && output <= channel.audioOutputs.size(); ++output)
+        {
+            ingest->setOutput(output, !isOff(id, output));
+        }
     }
     if (ingest != nullptr)
     {
@@ -355,6 +420,9 @@ std::shared_ptr<MxlDomain> ChannelManager::openInput(std::string const& domainId
 
 void ChannelManager::supervise()
 {
+    std::set<std::string> channelIds;
+    std::map<std::string, std::vector<std::string>> sameLabel;
+    std::string stalled;
     while (!stop_.load())
     {
         auto const config = store_.config();
@@ -366,6 +434,42 @@ void ChannelManager::supervise()
             std::string error;
             bool const restored = ensureOutputDomain(output_->path(), output_->id(), config.historyDurationNs, &error);
             log::warn("output_domain_lost", {{"path", output_->path()}, {"restored", restored ? "true" : "false"}, {"error", error}});
+        }
+        // A deleted channel takes its switched-off senders along: a new one with the same id starts on.
+        auto const before = std::exchange(channelIds, {});
+        for (auto const& channel : config.channels)
+        {
+            channelIds.insert(channel.id);
+        }
+        bool forgotten = false;
+        for (auto const& id : before)
+        {
+            std::lock_guard const lock{mu_};
+            forgotten = (channelIds.count(id) == 0 && sendersOff_.erase(id) != 0) || forgotten;
+        }
+        if (forgotten)
+        {
+            saveSenders();
+        }
+        auto const labels = duplicateLabels(config);
+        for (auto const& item : labels)
+        {
+            if (sameLabel.count(item.first) == 0 || sameLabel.at(item.first) != item.second)
+            {
+                std::string ids;
+                for (auto const& id : item.second)
+                {
+                    ids += (ids.empty() ? "" : ", ") + id;
+                }
+                log::warn("channel_label_duplicate", {{"label", item.first}, {"channels", ids}, {"detail", "their senders or receivers cannot be told apart by label"}});
+            }
+        }
+        sameLabel = labels;
+        auto const nowStalled = stalledThread();
+        if (nowStalled != stalled)
+        {
+            nowStalled.empty() ? log::warn("media_thread_moves_again", {{"thread", stalled}}) : log::error("media_thread_stalled", {{"thread", nowStalled}});
+            stalled = nowStalled;
         }
         std::map<std::string, ChannelConfig> wanted;
         for (auto const& channel : config.channels)
@@ -449,6 +553,65 @@ FlowRoute ChannelManager::route(std::string const& id, bool video) const
     return it->second;
 }
 
+bool ChannelManager::isOff(std::string const& id, std::size_t output) const
+{
+    auto const it = sendersOff_.find(id);
+    return it != sendersOff_.end() && it->second.count(senderName(output)) != 0;
+}
+
+void ChannelManager::setSender(std::string const& id, std::size_t output, bool on)
+{
+    {
+        std::lock_guard const lock{mu_};
+        if (isOff(id, output) == !on)
+        {
+            return;
+        }
+        if (on)
+        {
+            sendersOff_[id].erase(senderName(output));
+            if (sendersOff_[id].empty())
+            {
+                sendersOff_.erase(id);
+            }
+        }
+        else
+        {
+            sendersOff_[id].insert(senderName(output));
+        }
+        auto const slot = slots_.find(id);
+        if (slot != slots_.end() && slot->second.ingest)
+        {
+            slot->second.ingest->setOutput(output, on);
+        }
+    }
+    log::info("sender_switched", {{"channel", id}, {"sender", senderName(output)}, {"on", on ? "true" : "false"}});
+    saveSenders();
+}
+
+bool ChannelManager::senderOn(ChannelConfig const& channel, std::size_t output) const
+{
+    std::lock_guard const lock{mu_};
+    return channel.enabled && !isOff(channel.id, output);
+}
+
+std::string ChannelManager::stalledThread() const
+{
+    std::lock_guard const lock{mu_};
+    for (auto const& slot : slots_)
+    {
+        if (slot.second.ingest && slot.second.ingest->stalled())
+        {
+            return slot.first + " ingest";
+        }
+        if (slot.second.egress && slot.second.egress->stalled())
+        {
+            return slot.first + " egress";
+        }
+    }
+    return {};
+}
+
 std::string ChannelManager::statusJson() const
 {
     std::ostringstream out;
@@ -505,7 +668,8 @@ std::string ChannelManager::channelJson(std::string const& id, bool wrapped) con
     auto const audioRoute = route(id, false);
     std::ostringstream out;
     out << "{\"id\":\"" << jsonEscape(id) << "\",\"label\":\"" << jsonEscape(channel.label) << "\",\"direction\":\"" << channel.direction
-        << "\",\"enabled\":" << (channel.enabled ? "true" : "false") << ",\"state\":\"" << status.state << "\",\"error\":\"" << jsonEscape(status.error)
+        << "\",\"label_duplicate\":" << (duplicateLabels(config).count(channel.label) != 0 ? "true" : "false")
+        << ",\"enabled\":" << (channel.enabled ? "true" : "false") << ",\"state\":\"" << status.state << "\",\"error\":\"" << jsonEscape(status.error)
         << "\",\"peer\":\"" << jsonEscape(status.peer) << "\",\"source_format\":\"" << jsonEscape(status.sourceFormat) << "\",\"target_format\":\""
         << jsonEscape(status.targetFormat.empty() ? channel.target.label() : status.targetFormat) << "\",\"decoder\":\"" << jsonEscape(status.decoder)
         << "\",\"encoder\":\"" << jsonEscape(status.encoder) << "\",\"video_codec_hw\":\"" << videoCodecHw(status.decoder, status.encoder) << "\",\"frames\":" << status.frames << ",\"repeats\":" << status.repeats << ",\"drops\":" << status.drops
@@ -565,7 +729,14 @@ std::string ChannelManager::channelJson(std::string const& id, bool wrapped) con
     {
         out << "\"" << audioRoute.flowId << "\"";
     }
-    out << "]},\"route\":{\"video_domain\":\"" << videoRoute.domainId << "\",\"video_flow\":\"" << videoRoute.flowId << "\",\"video_active\":"
+    out << "]},\"senders\":[";
+    for (std::size_t output = 0; channel.direction == "ingest" && output <= channel.audioOutputs.size(); ++output)
+    {
+        out << (output == 0 ? "" : ",") << "{\"name\":\"" << senderName(output) << "\",\"id\":\""
+            << (output == 0 ? ids_.videoSender(channel) : ids_.audioSender(channel, static_cast<int>(output) - 1)) << "\",\"enabled\":"
+            << (senderOn(channel, output) ? "true" : "false") << "}";
+    }
+    out << "],\"route\":{\"video_domain\":\"" << videoRoute.domainId << "\",\"video_flow\":\"" << videoRoute.flowId << "\",\"video_active\":"
         << (videoRoute.active ? "true" : "false") << ",\"audio_domain\":\"" << audioRoute.domainId << "\",\"audio_flow\":\"" << audioRoute.flowId
         << "\",\"audio_active\":" << (audioRoute.active ? "true" : "false") << "},\"thumbnail\":\"/api/v1/channels/" << jsonEscape(id) << "/thumbnail\"}";
     return out.str();
@@ -588,12 +759,20 @@ ProcessMetrics ChannelManager::metrics() const
     ProcessMetrics metrics;
     metrics.residentBytes = readRss();
     metrics.cpuSeconds = readCpuSeconds();
+    for (auto const& channel : store_.config().channels)
+    {
+        for (std::size_t output = 0; channel.direction == "ingest" && output <= channel.audioOutputs.size(); ++output)
+        {
+            metrics.senders.push_back({channel.id, senderName(output), senderOn(channel, output)});
+        }
+    }
     std::lock_guard const lock{mu_};
     for (auto const& slot : slots_)
     {
         auto const status = slot.second.ingest ? slot.second.ingest->status() : slot.second.egress->status();
         ChannelMetrics item;
         item.id = slot.first;
+        item.egress = slot.second.egress != nullptr;
         item.state = stateCode(status.state);
         item.srtRttMs = status.srt.rttMs;
         item.pktLoss = status.srt.pktLoss;
@@ -611,6 +790,7 @@ ProcessMetrics ChannelManager::metrics() const
         item.repeatedFrames = status.repeatedFrames;
         item.slateFrames = status.slateFrames;
         item.audioSilentGrains = status.audioSilentGrains;
+        item.audioMissingSamples = status.audioMissingSamples;
         item.avResyncsVideo = status.avResyncsVideo;
         item.avResyncsAudio = status.avResyncsAudio;
         item.avResyncJumpVideoMs = status.avResyncJumpVideoMs;

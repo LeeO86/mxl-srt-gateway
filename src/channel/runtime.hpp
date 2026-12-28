@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -30,6 +31,12 @@ public:
     [[nodiscard]] ProcessMetrics metrics() const;
     void setRoute(std::string const& id, bool video, FlowRoute route);
     [[nodiscard]] FlowRoute route(std::string const& id, bool video) const;
+    // The NMOS senders of an ingest channel: output 0 is the video, 1 the first audio output.
+    // Switched off, its flow is not written; the SRT input stays. Kept in senders.json.
+    void setSender(std::string const& id, std::size_t output, bool on);
+    [[nodiscard]] bool senderOn(ChannelConfig const& channel, std::size_t output) const;
+    // The media thread that has not moved for 10 s, e.g. "tx1 egress"; empty when all do.
+    [[nodiscard]] std::string stalledThread() const;
     [[nodiscard]] std::shared_ptr<MxlDomain> outputDomain() const;
     [[nodiscard]] NmosIds ids() const;
 
@@ -39,8 +46,15 @@ private:
     void launch(ChannelConfig const& channel);
     void loadRoutes();
     void saveRoutes() const;
-    // The content of routes.json; needs mu_.
+    void loadSenders();
+    void saveSenders() const;
+    // Replaces a file in the state directory by what `content` returns under mu_.
+    void saveState(std::string const& name, std::string (ChannelManager::*content)() const) const;
+    // The content of routes.json and of senders.json; need mu_.
     [[nodiscard]] std::string routesJson() const;
+    [[nodiscard]] std::string sendersJson() const;
+    // The sender is switched off; needs mu_.
+    [[nodiscard]] bool isOff(std::string const& id, std::size_t output) const;
 
     ConfigStore& store_;
     std::shared_ptr<MxlDomain> output_;
@@ -50,9 +64,9 @@ private:
     mutable std::atomic<bool> flowsSeen_{false};
     std::thread supervisor_;
     mutable std::mutex mu_;
-    // Held while routes.json is written, so the newest one is written last. Not mu_: every egress
+    // Held while a state file is written, so the newest one is written last. Not mu_: every egress
     // asks for its route on every grain, and a flush can take long.
-    mutable std::mutex routesFileMu_;
+    mutable std::mutex stateFileMu_;
     struct Slot
     {
         std::string signature;
@@ -65,5 +79,7 @@ private:
     std::map<std::string, FlowRoute> videoRoutes_;
     std::map<std::string, FlowRoute> audioRoutes_;
     std::uint64_t routeGeneration_ = 0;
+    // The senders switched off, by channel: "video", "audio 1", ...
+    std::map<std::string, std::set<std::string>> sendersOff_;
 };
 } // namespace srtgw

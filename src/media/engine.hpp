@@ -4,6 +4,7 @@
 #include "mxl/domain.hpp"
 #include "ops/metrics.hpp"
 #include "srt/socket.hpp"
+#include "util/heartbeat.hpp"
 
 #include <atomic>
 #include <functional>
@@ -46,6 +47,8 @@ struct PipelineStatus
     std::uint64_t repeatedFrames = 0;
     std::uint64_t slateFrames = 0;
     std::uint64_t audioSilentGrains = 0;
+    // The samples of those grains, and those skipped when the output fell behind.
+    std::uint64_t audioMissingSamples = 0;
     // Ingest: re-anchors of the video mapping (a step of its PTS offset) and of the audio
     // (a step against the video, or a hold beyond av_resync_ms), and the last one's size (ms,
     // + later, - earlier).
@@ -103,6 +106,11 @@ public:
     [[nodiscard]] PipelineStatus status() const;
     // The output flows exist.
     [[nodiscard]] bool flowsOpen() const { return flowsOpen_.load(); }
+    // Writes a flow (as from the start) or stops and removes it, from the next grain on: 0 is the
+    // video, 1 the first audio output. The SRT input and the other flows go on.
+    void setOutput(std::size_t output, bool on);
+    // The writer thread runs and has not moved for 10 s.
+    [[nodiscard]] bool stalled() const { return !stop_.load() && beat_.stalled(); }
 
 private:
     void runIo();
@@ -118,6 +126,8 @@ private:
     std::string decoderPref_;
     std::atomic<bool> stop_{false};
     std::atomic<bool> flowsOpen_{false};
+    std::vector<std::atomic<bool>> outputs_;
+    Heartbeat beat_;
     mutable std::mutex statusMu_;
     PipelineStatus status_;
     std::mutex mediaMu_;
@@ -145,6 +155,8 @@ public:
     // every channel first, so they end in parallel.
     void requestStop();
     [[nodiscard]] PipelineStatus status() const;
+    // The output thread runs and has not moved for 10 s.
+    [[nodiscard]] bool stalled() const { return !stop_.load() && beat_.stalled(); }
 
 private:
     void run();
@@ -156,6 +168,7 @@ private:
     std::atomic<bool> stop_{false};
     mutable std::mutex statusMu_;
     PipelineStatus status_;
+    Heartbeat beat_;
     std::thread thread_;
     class SrtLink* livePrimary_ = nullptr;
     class SrtLink* liveCopy_ = nullptr;

@@ -27,6 +27,7 @@ const rows = computed(() =>
       routeFlow: r.kind === "receiver" ? (video ? route.video_flow : route.audio_flow) : "",
       routeDomain: r.kind === "receiver" ? (video ? route.video_domain : route.audio_domain) : "",
       active: r.kind === "receiver" ? (video ? route.video_active : route.audio_active) : null,
+      off: r.kind === "sender" && status?.senders?.find((s) => s.id === r.id)?.enabled === false,
       is05: r.kind === "sender" || r.kind === "receiver" ? `${base.value}/x-nmos/connection/v1.1/single/${r.kind}s/${r.id}/active` : "",
     };
   }),
@@ -80,7 +81,8 @@ const domains = computed(() =>
         <p class="note" style="margin-top: 0">
           An <b>ingest</b> channel writes one video and one audio flow per audio output into this gateway's MXL domain, each with a BCP-007-03
           sender (transport <code>urn:x-nmos:transport:mxl</code>) grouped as <code>&lt;label&gt;:Video</code> and <code>:Audio &lt;n&gt;</code>.
-          A new output format makes a new flow id; the sender follows.
+          A new output format makes a new flow id; the sender follows. A sender that a controller switches off (<code>master_enable</code> false)
+          stops writing its flow until it is switched on again; the SRT input stays connected.
         </p>
         <p class="note">
           An <b>egress</b> channel has a video and an audio receiver. A controller activates a sender's <code>mxl_domain_id</code> and
@@ -109,6 +111,7 @@ const domains = computed(() =>
                 <IdCode :id="r.routeFlow" />
                 <span v-if="r.routeFlow" class="pill" :class="r.active ? 'ok' : 'neutral'">{{ r.active ? "active" : "inactive" }}</span>
               </template>
+              <span v-if="r.off" class="pill warn" title="master_enable is false or the channel is stopped: the flow is not written">off</span>
             </td>
             <td><IdCode v-if="r.kind === 'receiver'" :id="r.routeDomain" /></td>
             <td class="small"><a v-if="r.is05" :href="r.is05" target="_blank" rel="noopener">IS-05</a></td>

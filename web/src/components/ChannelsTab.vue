@@ -9,7 +9,7 @@ import Pill from "./Pill.vue";
 import RoutePanel from "./RoutePanel.vue";
 import Segmented from "./Segmented.vue";
 import SrtEndpoint from "./SrtEndpoint.vue";
-import { STATE_TEXT, api, copyText, fmtBitrate, num, stateKind } from "../api.js";
+import { STATE_TEXT, api, channelNotes, copyText, fmtBitrate, num, stateKind } from "../api.js";
 import {
   NEW,
   applyDraft,
@@ -551,7 +551,7 @@ const anyDirty = (id) => isDirty(id) || Boolean(routeEdits[id]);
           <span v-if="s?.timecode" class="ov br mono">{{ s.timecode }}</span>
         </div>
         <p v-if="s?.error" class="alarm bad">{{ s.error }}</p>
-        <p v-for="a in s?.alarms || []" :key="a" class="alarm">{{ a }}</p>
+        <p v-for="a in [...channelNotes(c, s), ...(s?.alarms || [])]" :key="a" class="alarm">{{ a }}</p>
         <dl class="kv" style="margin-top: 0.6rem">
           <dt>SRT</dt>
           <dd>

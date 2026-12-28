@@ -631,8 +631,13 @@ IngestPipeline::IngestPipeline(ChannelConfig config, std::shared_ptr<MxlDomain> 
     , videoFlow_(std::move(videoFlow))
     , audioFlows_(std::move(audioFlows))
     , decoderPref_(std::move(decoder))
+    , outputs_(1 + audioFlows_.size())
     , shared_(std::make_unique<Shared>())
 {
+    for (auto& output : outputs_)
+    {
+        output.store(true);
+    }
     status_.targetFormat = config_.target.label();
     status_.request = publicRequest(config_, config_.announceAddress.empty() ? config_.srt.localAddress : config_.announceAddress);
 }
@@ -669,6 +674,14 @@ void IngestPipeline::start()
     }
     io_ = std::thread([this] { runIo(); });
     clock_ = std::thread([this] { runClock(); });
+}
+
+void IngestPipeline::setOutput(std::size_t output, bool on)
+{
+    if (output < outputs_.size())
+    {
+        outputs_[output].store(on);
+    }
 }
 
 void IngestPipeline::requestStop()
@@ -1584,19 +1597,46 @@ void IngestPipeline::runIo()
 void IngestPipeline::runClock()
 {
     std::unique_ptr<MxlVideoWriter> video;
-    std::vector<std::unique_ptr<MxlAudioWriter>> audioWriters;
-    try
-    {
-        if (domain_)
+    std::vector<std::unique_ptr<MxlAudioWriter>> audioWriters(std::min(audioFlows_.size(), config_.audioOutputs.size()));
+    // Closing the writer of a flow that is switched off removes the flow.
+    auto const closeWriters = [&] {
+        if (!outputs_[0].load())
+        {
+            video.reset();
+        }
+        for (std::size_t i = 0; i < audioWriters.size(); ++i)
+        {
+            if (!outputs_[i + 1].load())
+            {
+                audioWriters[i].reset();
+            }
+        }
+    };
+    auto const openWriters = [&] {
+        if (!domain_)
+        {
+            return;
+        }
+        if (outputs_[0].load() && !video)
         {
             video = std::make_unique<MxlVideoWriter>(*domain_, videoFlow_, config_.label + " video", config_.label + ":Video", config_.target);
-            for (std::size_t i = 0; i < audioFlows_.size() && i < config_.audioOutputs.size(); ++i)
-            {
-                audioWriters.push_back(std::make_unique<MxlAudioWriter>(*domain_, audioFlows_[i], config_.label + " audio " + std::to_string(i + 1),
-                    config_.label + ":Audio " + std::to_string(i + 1), config_.audioOutputs[i].channels, config_.target.rate));
-            }
-            flowsOpen_.store(true);
         }
+        for (std::size_t i = 0; i < audioWriters.size(); ++i)
+        {
+            if (outputs_[i + 1].load() && !audioWriters[i])
+            {
+                audioWriters[i] = std::make_unique<MxlAudioWriter>(*domain_, audioFlows_[i], config_.label + " audio " + std::to_string(i + 1),
+                    config_.label + ":Audio " + std::to_string(i + 1), config_.audioOutputs[i].channels, config_.target.rate);
+            }
+        }
+    };
+    // Why a flow that was switched on again is not written, and when to try again.
+    std::string writerError;
+    std::int64_t nextWriterTry = 0;
+    try
+    {
+        openWriters();
+        flowsOpen_.store(domain_ != nullptr);
     }
     catch (std::exception const& ex)
     {
@@ -1633,11 +1673,27 @@ void IngestPipeline::runClock()
     bool const topFieldFirst = config_.target.fieldOrder != "bff";
     while (!stop_.load())
     {
+        beat_.beat();
         std::uint64_t const nowIndex = grainIndexNow(config_.target.rate);
         if (nowIndex < index)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;
+        }
+        closeWriters();
+        if (monoNowMs() >= nextWriterTry)
+        {
+            try
+            {
+                openWriters();
+                writerError.clear();
+            }
+            catch (std::exception const& ex)
+            {
+                writerError = ex.what();
+                nextWriterTry = monoNowMs() + 1000;
+                log::error("mxl_flow_writer_failed", {{"channel", config_.id}, {"error", writerError}});
+            }
         }
         if (nowIndex > index + 8)
         {
@@ -1889,7 +1945,7 @@ void IngestPipeline::runClock()
             {
                 applyMatrix(views, config_.audioOutputs[out], samples, mixed.data());
             }
-            if (out < audioWriters.size())
+            if (out < audioWriters.size() && audioWriters[out])
             {
                 std::uint64_t const end = static_cast<std::uint64_t>(sampleIndexAtGrain(static_cast<std::int64_t>(index + 1), config_.target.rate.num, config_.target.rate.den));
                 audioWriters[out]->write(end, mixed.data(), samples, config_.audioOutputs[out].channels);
@@ -1930,7 +1986,7 @@ void IngestPipeline::runClock()
             }
         }
         (void)outputs;
-        ++frames;
+        frames += video ? 1 : 0;
         if (monoNowMs() - lastJpeg > 1000 && haveChosen)
         {
             std::vector<std::uint8_t> packed;
@@ -1952,6 +2008,7 @@ void IngestPipeline::runClock()
         {
             status.state = "connecting";
         }
+        status.error = writerError;
         status.peer = peer;
         status.srt = srtStats;
         status.connectFailure = connectFailure;
@@ -1984,6 +2041,7 @@ void IngestPipeline::runClock()
         publish(status);
         ++index;
     }
+    beat_.end();
 }
 
 EgressPipeline::EgressPipeline(ChannelConfig config, std::string encoder, DomainFn domains, RouteFn routes)
@@ -2034,6 +2092,8 @@ int writeEgress(void* opaque, std::uint8_t* buf, int size)
 #endif
 {
     auto* self = static_cast<EgressPipeline*>(opaque);
+    // A peer that does not take the data must not look like a stalled thread.
+    self->beat_.touch();
     if (self->livePrimary_ != nullptr && self->livePrimary_->connected())
     {
         self->livePrimary_->send(buf, size);
@@ -2173,6 +2233,7 @@ void EgressPipeline::run()
     std::uint64_t repeatedFrames = 0;
     std::uint64_t slateFrames = 0;
     std::uint64_t audioSilentGrains = 0;
+    std::uint64_t audioMissingSamples = 0;
     auto const started = std::chrono::steady_clock::now();
     std::int64_t lastJpeg = 0;
 
@@ -2454,6 +2515,7 @@ void EgressPipeline::run()
     double codecDelayMs = 0;
     while (!stop_.load())
     {
+        beat_.beat();
         std::uint64_t const nowIndex = grainIndexNow(config_.target.rate);
         if (nowIndex < index)
         {
@@ -2462,6 +2524,12 @@ void EgressPipeline::run()
         }
         if (nowIndex > index + 4)
         {
+            if (audioReader.isOpen())
+            {
+                // The audio of the skipped grains is never read.
+                audioMissingSamples += static_cast<std::uint64_t>(sampleIndexAtGrain(static_cast<std::int64_t>(nowIndex), config_.target.rate.num, config_.target.rate.den) -
+                                                                  sampleIndexAtGrain(static_cast<std::int64_t>(index), config_.target.rate.num, config_.target.rate.den));
+            }
             index = nowIndex;
         }
         // The PTS follow the output grain's time, so grains skipped by a loop that fell behind leave
@@ -2963,6 +3031,7 @@ void EgressPipeline::run()
             {
                 // Silence for samples the open flow did not have by then (missing, late).
                 audioSilentGrains += audioReader.isOpen() ? 1 : 0;
+                audioMissingSamples += audioReader.isOpen() ? static_cast<std::uint64_t>(sampleCount) : 0;
                 interleaved.assign(static_cast<std::size_t>(sampleCount * std::max(1, audioReader.channels())), 0.f);
             }
             int const srcChannels = std::max(1, audioReader.channels());
@@ -3049,6 +3118,7 @@ void EgressPipeline::run()
         status.repeatedFrames = repeatedFrames;
         status.slateFrames = slateFrames;
         status.audioSilentGrains = audioSilentGrains;
+        status.audioMissingSamples = audioMissingSamples;
         status.encodeFps = frames / std::max(0.001, std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
         status.encodeLatencyCount = status_.encodeLatencyCount;
         status.encodeLatencySum = status_.encodeLatencySum;
@@ -3072,6 +3142,7 @@ void EgressPipeline::run()
             }
         }
     }
+    beat_.end();
     closeMux();
     connector.join();
 }

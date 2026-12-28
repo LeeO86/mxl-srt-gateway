@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 #ifndef SRTGW_WITH_NMOS
@@ -70,6 +71,23 @@ struct NmosNode::Impl
         , channels(manager)
         , ids(manager.ids())
     {
+    }
+
+    // The ingest channel an NMOS sender belongs to, and which of its outputs it is (ChannelManager::setSender).
+    std::optional<ChannelConfig> senderChannel(std::string const& senderId, std::size_t* output) const
+    {
+        for (auto const& channel : store.config().channels)
+        {
+            for (std::size_t i = 0; channel.direction == "ingest" && i <= channel.audioOutputs.size(); ++i)
+            {
+                if (senderId == (i == 0 ? ids.videoSender(channel) : ids.audioSender(channel, static_cast<int>(i) - 1)))
+                {
+                    *output = i;
+                    return channel;
+                }
+            }
+        }
+        return std::nullopt;
     }
 };
 
@@ -274,6 +292,15 @@ void NmosNode::start()
                         nmos::details::resolve_auto(leg, U("mxl_flow_id"),
                             [&] { return resource.type == nmos::types::sender ? resource.data.at(U("flow_id")) : web::json::value::null(); });
                     })
+                    .on_validate_connection_resource_patch([this](nmos::resource const&, nmos::resource const& connection, web::json::value const& staged, slog::base_gate&) {
+                        // A stopped channel writes nothing, whatever its senders say.
+                        std::size_t output = 0;
+                        auto const channel = impl_->senderChannel(su(connection.id), &output);
+                        if (channel && !channel->enabled && staged.at(U("master_enable")).as_bool() && !staged.at(U("activation")).at(U("mode")).is_null())
+                        {
+                            throw web::json::json_exception("the channel of this sender is stopped");
+                        }
+                    })
                     .on_set_transportfile([](nmos::resource const&, nmos::resource const&, web::json::value& transportFile) { transportFile = web::json::value::null(); })
                     .on_connection_activated([this](nmos::resource const&, nmos::resource const& connection) {
                         if (!connection.data.has_field(U("active")))
@@ -301,6 +328,11 @@ void NmosNode::start()
                         if (active.has_field(U("sender_id")) && active.at(U("sender_id")).is_string())
                         {
                             sender = su(active.at(U("sender_id")).as_string());
+                        }
+                        std::size_t output = 0;
+                        if (auto const channel = impl_->senderChannel(id, &output); channel && channel->enabled)
+                        {
+                            impl_->channels.setSender(channel->id, output, enable);
                         }
                         auto const cfg = impl_->store.config();
                         auto const ids = impl_->channels.ids();
@@ -379,14 +411,16 @@ void NmosNode::start()
                     }
                 };
                 // A sender's IS-05 resource: new, or moved to the flow written now (a format change is a
-                // new flow id).
-                auto ensureSenderConnection = [&](std::string const& senderId, std::string const& domainId, std::string const& flowId) {
+                // new flow id). Active while its flow is written, in IS-05 and in the IS-04 subscription;
+                // an activation has set both already.
+                auto ensureSenderConnection = [&](std::string const& senderId, std::string const& domainId, std::string const& flowId, bool on) {
                     auto connection = nmos::make_connection_mxl_sender(us(senderId), us(domainId), us(flowId));
                     auto const params = web::json::value_of({web::json::value_of({{U("mxl_domain_id"), us(domainId)}, {U("mxl_flow_id"), us(flowId)}})});
                     auto const found = nmos::find_resource(nodeModel.connection_resources, us(senderId));
                     if (found == nodeModel.connection_resources.end())
                     {
-                        connection.data[U("active")][U("master_enable")] = web::json::value::boolean(true);
+                        connection.data[U("staged")][U("master_enable")] = web::json::value::boolean(on);
+                        connection.data[U("active")][U("master_enable")] = web::json::value::boolean(on);
                         connection.data[U("active")][U("transport_params")] = params;
                         nmos::insert_resource(nodeModel.connection_resources, std::move(connection));
                         return;
@@ -397,6 +431,16 @@ void NmosNode::start()
                             existing.data[U("constraints")] = connection.data.at(U("constraints"));
                             existing.data[U("staged")][U("transport_params")] = connection.data.at(U("staged")).at(U("transport_params"));
                             existing.data[U("active")][U("transport_params")] = params;
+                        });
+                    }
+                    if (found->data.at(U("active")).at(U("master_enable")).as_bool() != on)
+                    {
+                        nmos::modify_resource(nodeModel.connection_resources, us(senderId), [&](nmos::resource& existing) {
+                            existing.data[U("staged")][U("master_enable")] = web::json::value::boolean(on);
+                            existing.data[U("active")][U("master_enable")] = web::json::value::boolean(on);
+                        });
+                        nmos::modify_resource(nodeModel.node_resources, us(senderId), [&](nmos::resource& existing) {
+                            nmos::set_resource_subscription(existing, on, {}, nmos::tai_now());
                         });
                     }
                 };
@@ -461,9 +505,10 @@ void NmosNode::start()
                             auto sender = nmos::make_sender(us(ids.videoSender(channel)), us(ids.videoFlow(channel)), nmos::transports::mxl, us(ids.device), utility::string_t{}, std::vector<utility::string_t>{}, nodeModel.settings);
                             sender.data[U("label")] = web::json::value::string(us(channel.label + " video"));
                             tagGroup(sender, channel.label, "Video");
-                            sender.data[U("subscription")][U("active")] = web::json::value::boolean(true);
+                            bool const videoOn = impl_->channels.senderOn(channel, 0);
+                            sender.data[U("subscription")][U("active")] = web::json::value::boolean(videoOn);
                             ensure(nodeModel.node_resources, std::move(sender));
-                            ensureSenderConnection(ids.videoSender(channel), cfg.mxlOutputDomainId, ids.videoFlow(channel));
+                            ensureSenderConnection(ids.videoSender(channel), cfg.mxlOutputDomainId, ids.videoFlow(channel), videoOn);
                             senderIds.push_back(us(ids.videoSender(channel)));
                             int audioIndex = 0;
                             for (auto const& output : channel.audioOutputs)
@@ -486,9 +531,10 @@ void NmosNode::start()
                                 auto audioSender = nmos::make_sender(us(ids.audioSender(channel, audioIndex)), us(ids.audioFlow(channel, audioIndex)), nmos::transports::mxl, us(ids.device), utility::string_t{}, std::vector<utility::string_t>{}, nodeModel.settings);
                                 audioSender.data[U("label")] = web::json::value::string(us(channel.label + " audio"));
                                 tagGroup(audioSender, channel.label, "Audio " + std::to_string(audioIndex + 1));
-                                audioSender.data[U("subscription")][U("active")] = web::json::value::boolean(true);
+                                bool const audioOn = impl_->channels.senderOn(channel, static_cast<std::size_t>(audioIndex) + 1);
+                                audioSender.data[U("subscription")][U("active")] = web::json::value::boolean(audioOn);
                                 ensure(nodeModel.node_resources, std::move(audioSender));
-                                ensureSenderConnection(ids.audioSender(channel, audioIndex), cfg.mxlOutputDomainId, ids.audioFlow(channel, audioIndex));
+                                ensureSenderConnection(ids.audioSender(channel, audioIndex), cfg.mxlOutputDomainId, ids.audioFlow(channel, audioIndex), audioOn);
                                 senderIds.push_back(us(ids.audioSender(channel, audioIndex)));
                                 ++audioIndex;
                             }

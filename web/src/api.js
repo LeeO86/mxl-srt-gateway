@@ -92,6 +92,15 @@ export function download(name, text, type = "application/json") {
 export const STATE_TEXT = { idle: "idle", connecting: "connecting", waiting: "waiting", no_signal: "no signal", running: "running", error: "error" };
 export const stateKind = (state) => ({ running: "ok", connecting: "warn", waiting: "warn", no_signal: "warn", error: "bad" })[state] || "neutral";
 
+/** What an operator must know about a channel beside its state: senders a controller switched off, a label used twice. */
+export function channelNotes(channel, status) {
+  const notes = [];
+  const off = (status?.senders || []).filter((s) => !s.enabled).map((s) => s.name);
+  if (channel?.enabled && off.length) notes.push(`Off by NMOS, not written to MXL: ${off.join(", ")}`);
+  if (status?.label_duplicate) notes.push("Another channel has the same label");
+  return notes;
+}
+
 export function fmtBitrate(bps) {
   if (!Number.isFinite(bps) || bps <= 0) return "–";
   if (bps >= 1e6) return `${(bps / 1e6).toFixed(2)} Mbit/s`;

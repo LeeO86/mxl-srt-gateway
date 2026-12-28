@@ -71,7 +71,8 @@ HttpResponse Api::handle(HttpRequest const& request) const
         }
         if (request.path == "/livez")
         {
-            return text(200, "ok\n", "text/plain");
+            auto const stalled = channels_.stalledThread();
+            return stalled.empty() ? text(200, "ok\n", "text/plain") : text(503, "media thread stalled for more than 10 s: " + stalled + "\n", "text/plain");
         }
         if (request.path == "/readyz")
         {
@@ -145,7 +146,7 @@ HttpResponse Api::handle(HttpRequest const& request) const
                     store_.replaceGlobals(values);
                     if (values.count("LOG_LEVEL") != 0)
                     {
-                        log::setLevel(values.at("LOG_LEVEL"));
+                        log::setLevel(store_.config().logLevel);
                     }
                     return text(200, configToJson(store_.snapshot(), false));
                 }
