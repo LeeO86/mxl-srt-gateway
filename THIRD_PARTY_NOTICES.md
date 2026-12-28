@@ -7,19 +7,15 @@ It is linked with libx264 (GPL) and libx265 (GPL). Shipping that image is a
 distribution of those libraries under the GPL. The MIT sources do not become
 GPL merely by sitting next to the Dockerfile; the binary in the image does.
 
-Other components, under their own licences:
+Everything the image ships, with version, licence and source, is in
+`THIRD_PARTY_LICENSES.md`. `docker/licenses.sh` writes that list while the image is
+built; each image has its own in `/usr/share/doc/mxl-srt-gateway/`, and the licence
+texts in `/usr/share/doc/`. The copy in this repository is from a build of the version
+it names; renew it with
 
-| Component | Licence | How it is used |
-| --- | --- | --- |
-| FFmpeg `n7.1.5` | LGPL 2.1+ / GPL when `--enable-gpl` | demux, decode, filters, encode, mux. Built in the image. |
-| libx264, libx265 | GPL-2.0-or-later | H.264 and HEVC encoders |
-| libsoxr | LGPL-2.1+ | resampler, selected when FFmpeg was built with it; swresample remains the fallback |
-| libsrt `v1.5.4` | MPL-2.0 | SRT sockets, encryption via OpenSSL in the image |
-| OpenSSL | Apache-2.0 | libsrt encryption in the image |
-| MXL `218ddaa` | Apache-2.0 | shared-memory flows |
-| nmos-cpp `fe30384` | Apache-2.0 | IS-04 / IS-05 node |
-| Vue 3, Vite | MIT | admin UI, compiled in, no CDN |
-| doctest | MIT | `third_party/doctest` |
-| picojson | BSD-2-Clause | `third_party/picojson`, config JSON |
+```bash
+docker run --rm --entrypoint cat <image> /usr/share/doc/mxl-srt-gateway/THIRD_PARTY_LICENSES.md > THIRD_PARTY_LICENSES.md
+```
 
-GnuTLS builds of libsrt (the Ubuntu package used by CI) are also MPL-2.0.
+Only in this repository, not in the image: doctest (MIT, `third_party/doctest`), for the
+unit tests. The libsrt that CI takes from Ubuntu is built with GnuTLS and is also MPL-2.0.
