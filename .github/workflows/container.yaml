@@ -43,8 +43,9 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Check a release tag
-        # It must match the version in CMakeLists.txt (the one the binary reports), the CHANGELOG
-        # must have its section, and a release image is never pushed twice.
+        # It must match the version in CMakeLists.txt, in src/version.hpp (the one the binary reports)
+        # and in the deploy files, the CHANGELOG must have its section, and a release image is never
+        # pushed twice.
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           IMAGE: ${{ steps.image.outputs.name }}
@@ -55,6 +56,16 @@ jobs:
             echo "::error::tag v$tag does not match the CMake version $cmake"
             exit 1
           fi
+          if ! grep -qF "kVersion[] = \"$tag\"" src/version.hpp; then
+            echo "::error file=src/version.hpp::kVersion is not $tag"
+            exit 1
+          fi
+          for file in deploy/mxl-srt-gateway.yaml deploy/mxl-srt-gateway-gpu.yaml; do
+            if ! grep -qE "image: .*/mxl-srt-gateway:${tag//./\\.}(@|\"|$)" "$file"; then
+              echo "::error file=$file::the image is not $tag"
+              exit 1
+            fi
+          done
           if ! awk -v v="$tag" '$1 == "##" && ($2 == v || $2 == "[" v "]") { found = 1 } END { exit !found }' CHANGELOG.md; then
             echo "::error file=CHANGELOG.md::no section for $tag"
             exit 1
@@ -136,4 +147,4 @@ jobs:
         run: |
           flags=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md "${flags[@]}" image-digest.txt deploy/mxl-srt-gateway.yaml deploy/mxl-srt-gateway-gpu.yaml deploy/monitoring/servicemonitor.yaml
+          gh release create "$GITHUB_REF_NAME" --title "${GITHUB_REF_NAME#v}" --notes-file notes.md "${flags[@]}" image-digest.txt deploy/mxl-srt-gateway.yaml deploy/mxl-srt-gateway-gpu.yaml deploy/monitoring/servicemonitor.yaml

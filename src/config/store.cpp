@@ -54,8 +54,15 @@ void ConfigStore::persistUnlocked() const
     {
         return;
     }
-    auto const text = configToJson(loaded_, true);
     std::string error;
+    auto saved = json::parse(configToJson(loaded_, true), &error);
+    if (loaded_.origin.at("NMOS_HOST_ADDRESS") == ValueOrigin::Default)
+    {
+        // Found on this host: the next start, maybe on another one, looks again.
+        saved.get<picojson::object>().erase("NMOS_HOST_ADDRESS");
+        saved.get<picojson::object>().erase("SRTGW_PUBLIC_IP");
+    }
+    auto const text = saved.serialize();
     if (!replaceFile(loaded_.config.configFile, text + "\n", &error))
     {
         throw ConfigError(error);
@@ -199,6 +206,14 @@ void ConfigStore::replaceGlobals(std::map<std::string, std::string> const& value
                 restart = true;
             }
             fileValues[key] = it->second;
+        }
+    }
+    for (char const* key : {"NMOS_HOST_ADDRESS", "SRTGW_PUBLIC_IP"})
+    {
+        // Not set by anybody, and not by this change: stays the address found on this host.
+        if (loaded_.origin["NMOS_HOST_ADDRESS"] == ValueOrigin::Default && fileValues[key] == loaded_.config.hostAddress)
+        {
+            fileValues.erase(key);
         }
     }
     std::string channels = "[";

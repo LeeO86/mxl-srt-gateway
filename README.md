@@ -95,7 +95,7 @@ the secret; they are never logged and are omitted from the API unless
 | `MXL_OUTPUT_DOMAIN_DIR` | `/Volumes/mxl/srtgw-<seed>` | this function's domain, created if missing |
 | `MXL_OUTPUT_DOMAIN_ID` | UUIDv5 from `NMOS_SEED` | stable domain id. An existing `domain_def.json` with a different id is not overwritten |
 | `MXL_HISTORY_DURATION_MS` | `1000` | `history_duration` written when this process creates `options.json`. `SRTGW_HISTORY_DURATION_NS` is the old name |
-| `MXL_CLEANUP_ON_EXIT` | `false` | on SIGTERM, delete only this function's output domain directory |
+| `MXL_CLEANUP_ON_EXIT` | `false` | on SIGTERM, delete only this function's output domain directory (not when another domain is inside it) |
 | `STATE_DIR` | `/config` | writable state directory |
 | `SHUTDOWN_TIMEOUT_S` | `10` | bound on SIGTERM work |
 | `DECODER` / `ENCODER` | `auto` | `auto`, `nvdec`/`nvenc`, or `cpu` |
@@ -106,11 +106,11 @@ the secret; they are never logged and are omitted from the API unless
 | `NMOS_QUERY_ADDRESS` | the registry address | Query API host used by `/readyz` |
 | `NMOS_QUERY_PORT` | registry port + 1 | Query API port. The registry's Query WebSocket is that port + 1 (`P+2` when registration is `P`) |
 | `NMOS_DNS_SD` | `false` | `false` disables DNS-SD browse and mDNS advertisement (`pri` and `highest_pri` are max int). No Avahi daemon is required |
-| `NMOS_HOST_ADDRESS` | first non-loopback IPv4 | address announced on the node, in IS-05, and in the UI request line. Must be an IPv4 literal, not `0.0.0.0`, `127.0.0.1` or a hostname. `SRTGW_PUBLIC_IP` is the same setting |
+| `NMOS_HOST_ADDRESS` | first non-loopback IPv4, looked up at every start | address announced on the node, in IS-05, and in the UI request line. Must be an IPv4 literal, not `0.0.0.0`, `127.0.0.1` or a hostname. `SRTGW_PUBLIC_IP` is the same setting |
 | `SRT_PEER_URL_HOST` | empty | host name or IP in the channels' `peer_url` (the copyable `srt://` line) instead of the announced address, e.g. the node's or an edge's name when the announced address is a pod IP that nobody outside the cluster can reach. Only the peer URL uses it |
 | `HOST_ID` | hostname | identity used in the default seed. It is not announced as an address |
 | `LOG_LEVEL` | `info` | |
-| `SRTGW_CONFIG_FILE` | unset | JSON file of the settings above plus `channels`. When it does not exist yet, the gateway starts without it (log `config_file_missing`) and the first change creates it |
+| `SRTGW_CONFIG_FILE` | unset | JSON file of the settings above plus `channels`. When it does not exist yet but its directory does, the gateway starts without channels (error `config_file_missing` in the log and `"config_file_missing": true` in `GET /api/v1/info`) and the first change creates it. Without the directory: exit 78 |
 
 A change of any setting but `LOG_LEVEL` needs a restart (`restart_required` in
 `GET /config`); channel changes apply at once. The environment beats the file,
@@ -120,7 +120,8 @@ also when it uses the older name of a setting.
 `NMOS_REGISTRY_ADDRESS` is set, the Query API has listed this node once since the
 start; before that it is 503 with a `reason`. It does not wait for SRT peers or
 input flows, and a registry that is lost later does not change the code: the body
-has `nmos_registered` (false without a registry) and `timing_trusted` (false when
+has `nmos_registered` (false and the metric 0 also without a registry, so alert on it
+only where one is set) and `timing_trusted` (false when
 the host's `CLOCK_TAI` is not 37 s ahead of UTC; also an error `tai_offset_wrong`
 in the log at the start). `/livez` is 200 while the process is up.
 `/metrics` is Prometheus text with the `mxl_srt_gateway_` prefix: per channel

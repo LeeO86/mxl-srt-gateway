@@ -101,8 +101,34 @@ TEST_CASE("a missing config file is a start with the defaults")
     std::string channels;
     CHECK_NOTHROW(readConfigFile("/tmp/srtgw-no-such-file.json", &globals, &channels));
     CHECK(loadFromSources(globals, channels, {}).config.channels.empty());
+    // Nothing could be saved there: a wrong path, or a volume that is not mounted.
+    CHECK_THROWS_AS(readConfigFile("/tmp/srtgw-no-such-dir/config.json", &globals, &channels), ConfigError);
     // There, but not a configuration.
     CHECK_THROWS_AS(readConfigFile("/tmp", &globals, &channels), ConfigError);
+}
+
+TEST_CASE("an address that was found on the host is not saved, a set one is")
+{
+    auto const path = (std::filesystem::temp_directory_path() / ("srtgw-address-" + std::to_string(::getpid()) + ".json")).string();
+    auto loaded = loadFromSources({}, "[]", {});
+    loaded.config.configFile = path;
+    CHECK(infoJson(loaded.config).find("\"config_file_missing\":true") != std::string::npos);
+    ConfigStore store(loaded);
+    auto const saved = [&path](std::string const& key) {
+        std::ifstream in(path);
+        std::stringstream text;
+        text << in.rdbuf();
+        std::string error;
+        return json::fieldString(json::parse(text.str(), &error), key, "none");
+    };
+    store.replaceGlobals({{"LOG_LEVEL", "warn"}});
+    CHECK(infoJson(store.config()).find("\"config_file_missing\":false") != std::string::npos);
+    CHECK(saved("LOG_LEVEL") == "warn");
+    CHECK(saved("NMOS_HOST_ADDRESS") == "none");
+    CHECK(saved("SRTGW_PUBLIC_IP") == "none");
+    store.replaceGlobals({{"NMOS_HOST_ADDRESS", "10.1.2.3"}});
+    CHECK(saved("NMOS_HOST_ADDRESS") == "10.1.2.3");
+    std::filesystem::remove(path);
 }
 
 TEST_CASE("a file is replaced as a whole or not at all")
@@ -182,6 +208,12 @@ TEST_CASE("output domain files are not overwritten and cleanup stays inside the 
     CHECK(text.find("\"tags\":{}") != std::string::npos);
     CHECK_FALSE(removeOwnDomain(path.string(), "22222222-2222-4222-8222-222222222222"));
     CHECK(std::filesystem::exists(path / "domain_def.json"));
+    // Another domain inside: the directory is not only ours.
+    std::filesystem::create_directory(path / "other");
+    std::ofstream(path / "other" / "domain_def.json") << "{}";
+    CHECK_FALSE(removeOwnDomain(path.string(), "11111111-1111-4111-8111-111111111111"));
+    CHECK(std::filesystem::exists(path / "other" / "domain_def.json"));
+    std::filesystem::remove(path / "other" / "domain_def.json");
     CHECK(removeOwnDomain(path.string(), "11111111-1111-4111-8111-111111111111"));
     CHECK_FALSE(std::filesystem::exists(path));
     CHECK_FALSE(removeOwnDomain("/", "11111111-1111-4111-8111-111111111111"));

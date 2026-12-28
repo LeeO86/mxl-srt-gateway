@@ -192,6 +192,25 @@ void MxlDomain::garbageCollect()
 #endif
 }
 
+bool MxlDomain::flowLive(std::string const& flowId) const
+{
+    bool live = false;
+#if SRTGW_WITH_MXL
+    mxlFlowReader reader = nullptr;
+    if (mxlCreateFlowReader(instance_, flowId.c_str(), nullptr, &reader) == MXL_STATUS_OK)
+    {
+        // By the head index: MXL's lastWriteTime stays at the creation time for audio.
+        mxlFlowInfo info{};
+        live = mxlFlowReaderGetInfo(reader, &info) == MXL_STATUS_OK && info.runtime.headIndex != MXL_UNDEFINED_INDEX &&
+               mxlIndexToTimestamp(&info.config.common.grainRate, info.runtime.headIndex) + 500000000ULL > taiNowNs();
+        mxlReleaseFlowReader(instance_, reader);
+    }
+#else
+    (void)flowId;
+#endif
+    return live;
+}
+
 #if SRTGW_WITH_MXL
 mxlStatus MxlDomain::createFlowWriter(std::string const& flowId, std::string const& def, char const* options, mxlFlowWriter* writer, mxlFlowConfigInfo* info,
     bool* created)
@@ -473,7 +492,7 @@ bool MxlVideoReader::replaced() const
 {
 #if SRTGW_WITH_MXL
     FlowFileId now;
-    return open_ && (invalid_ || !flowFileId(domain_->path(), flowId_, &now) || !(now == file_));
+    return open_ && (!flowFileId(domain_->path(), flowId_, &now) || !(now == file_));
 #else
     return false;
 #endif
@@ -606,7 +625,7 @@ bool MxlAudioReader::replaced() const
 {
 #if SRTGW_WITH_MXL
     FlowFileId now;
-    return open_ && (invalid_ || !flowFileId(domain_->path(), flowId_, &now) || !(now == file_));
+    return open_ && (!flowFileId(domain_->path(), flowId_, &now) || !(now == file_));
 #else
     return false;
 #endif

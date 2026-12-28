@@ -43,12 +43,13 @@ cat > "$WORK/config.json" <<EOF
 EOF
 
 # A writer: video and audio (DC 0.1 on channel 1) until it is stopped. It deletes its flows when
-# it exits.
+# it exits. `start_writer mirror` writes the same flows into the directory of a mirror.
 start_writer() {
-  "$WRITER" "$WORK/mxl/src" "$SRC_ID" "$VIDEO" 120 "$AUDIO" &
+  local dir="$WORK/mxl/${1:-src}"
+  "$WRITER" "$dir" "$SRC_ID" "$VIDEO" 120 "$AUDIO" &
   WPID=$!
   for _ in $(seq 1 40); do
-    [ -e "$WORK/mxl/src/$VIDEO.mxl-flow/data" ] && [ -e "$WORK/mxl/src/$AUDIO.mxl-flow/data" ] && return 0
+    [ -e "$dir/$VIDEO.mxl-flow/data" ] && [ -e "$dir/$AUDIO.mxl-flow/data" ] && return 0
     sleep 0.05
   done
   echo "writer did not create the flows" >&2
@@ -116,12 +117,15 @@ count() {
 
 mkdir -p "$WORK/mxl"
 start_writer
-SRTGW_CONFIG_FILE="$WORK/config.json" stdbuf -oL -eL "$BIN" > "$WORK/gw.log" 2>&1 &
-GW=$!
-for _ in $(seq 1 20); do
-  curl -fsS http://127.0.0.1:18130/livez 2>/dev/null | grep -q ok && break
-  sleep 0.5
-done
+start_gateway() {
+  SRTGW_CONFIG_FILE="$WORK/config.json" stdbuf -oL -eL "$BIN" >> "$WORK/gw.log" 2>&1 &
+  GW=$!
+  for _ in $(seq 1 20); do
+    curl -fsS http://127.0.0.1:18130/livez 2>/dev/null | grep -q ok && break
+    sleep 0.5
+  done
+}
+start_gateway
 route
 sleep 2
 check_moving "first flow"
@@ -224,20 +228,122 @@ sleep 1.5
 check_moving "replaced after an invalid grain by 1080p50"
 check_audio "replaced after an invalid grain by 1080p50"
 
-# Domains with the source's id but without the flow (mirrors left over from a source on another
-# host): the egress takes the one that has the flow.
-for i in $(seq 1 8); do
-  mkdir "$WORK/mxl/left$i"
-  echo "{\"id\":\"$SRC_ID\",\"x-mxl-fabrics-agent\":{}}" > "$WORK/mxl/left$i/domain_def.json"
+# A source with another raster than the target stands still (paused, killed with its files left) or
+# writes only invalid grains: the slate has the target's raster, the process goes on. A gateway that
+# just started each time: whether a read past the end of the slate crashes depends on the memory.
+no_signal() {
+  sleep 3
+  curl -fsS "$API/channels/tx1/status" | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+print(sys.argv[1], "state", s["state"], "slate", s["slate_frames"], s["source_format"])
+assert s["state"] == "no_signal" and s["source_format"] == s["target_format"], s' "$1" || { echo "$1: no answer or wrong state" >&2; exit 1; }
+}
+for scan in p i; do
+  for how in paused invalid killed; do
+    kill -TERM "$GW"
+    wait "$GW" || [ $? = 143 ]
+    stop_writer
+    start_gateway
+    SRTGW_WRITER_HEIGHT=1080 SRTGW_WRITER_SCAN=$scan start_writer
+    route
+    sleep 2
+    check_moving "1080$scan source"
+    case "$how" in
+      paused) kill -USR1 "$WPID" ;;
+      invalid) kill -USR2 "$WPID" ;;
+      killed) kill -KILL "$WPID"; wait "$WPID" || true ;;
+    esac
+    no_signal "1080$scan source $how"
+    if [ "$how" = killed ]; then
+      SRTGW_WRITER_HEIGHT=1080 SRTGW_WRITER_SCAN=$scan start_writer
+      sleep 2
+      check_moving "1080$scan source is back"
+    fi
+  done
 done
+
+# Two directories with the source's domain id, the origin (src) and a mirror, as after a source
+# moved to or from this host. A killed writer leaves its files: the egress takes the directory where
+# the flow is written now, also while it reads, and does not switch between two dead ones.
+kill_writer() {
+  kill -KILL "$WPID"
+  wait "$WPID" || true
+}
+moves() { count '"event":"mxl_flow_moved"'; }
+reopens() { count '"event":"mxl_flow_reopen"'; }
 stop_writer
-mv "$WORK/mxl/src" "$WORK/src-before"
+mkdir "$WORK/mxl/mirror"
+echo "{\"id\":\"$SRC_ID\",\"x-mxl-fabrics-agent\":{}}" > "$WORK/mxl/mirror/domain_def.json"
 start_writer
 route
 sleep 2
-check_moving "a domain id that is there more than once"
-check_audio "a domain id that is there more than once"
+check_moving "origin"
+from=origin
+for to in mirror src mirror; do
+  kill_writer
+  before="$(moves)"
+  start_writer "$to"
+  sleep 3.5
+  [ "$(moves)" = "$((before + 2))" ] || { echo "from $from to $to: $(($(moves) - before)) moves, not video and audio" >&2; exit 1; }
+  check_moving "moved from $from to $to"
+  check_audio "moved from $from to $to"
+  from=$to
+done
+route
+sleep 1.5
+check_moving "activated with dead files in the origin"
+check_audio "activated with dead files in the origin"
+kill_writer
+before="$(moves)"
+reopened="$(reopens)"
+no_signal "dead files in both"
+sleep 4
+[ "$(moves)" = "$before" ] && [ "$(($(reopens) - reopened))" = 1 ] || { echo "dead files in both: $(($(moves) - before)) moves, $(($(reopens) - reopened)) reopens" >&2; exit 1; }
+start_writer
+sleep 3.5
+check_moving "back in the origin"
 
-kill -TERM "$GW" || true
-wait "$GW" || true
+# The flow is nowhere when the route is activated, then only in the mirror.
+stop_writer
+rm -r "$WORK/mxl/mirror/$VIDEO.mxl-flow" "$WORK/mxl/mirror/$AUDIO.mxl-flow"
+route
+sleep 1.5
+start_writer mirror
+sleep 2.5
+check_moving "appeared later in the mirror"
+check_audio "appeared later in the mirror"
+
+# Only the audio moves; the video comes from another domain.
+curl -fsS -X POST "$API/channels/tx1/route" -H 'content-type: application/json' \
+  -d "{\"video_domain\":\"5a5a5a5a-0000-4000-8000-000000000002\",\"video_flow\":\"${VIDEO/%aa/ac}\",\"audio_domain\":\"$SRC_ID\",\"audio_flow\":\"$AUDIO\"}" >/dev/null
+"$WRITER" "$WORK/mxl/src2" 5a5a5a5a-0000-4000-8000-000000000002 "${VIDEO/%aa/ac}" 120 "${AUDIO/%bb/bc}" &
+WPID2=$!
+sleep 2
+kill_writer
+start_writer
+sleep 3
+check_moving "audio moved to the origin"
+check_audio "audio moved to the origin"
+
+# Files that another tool copied: MXL calls them invalid on every read. Opened again at most every
+# 2 s, and the real flow is read once it is there.
+cp -r "$WORK/mxl/src/$VIDEO.mxl-flow" "$WORK/copied"
+kill_writer
+copy="$WORK/mxl/src/$VIDEO.mxl-flow"
+rm -r "$copy" "$WORK/mxl/mirror/$VIDEO.mxl-flow" "$WORK/mxl/mirror/$AUDIO.mxl-flow"
+mv "$WORK/copied" "$copy"
+route
+before="$(reopens)"
+sleep 8
+after="$(reopens)"
+echo "copied flow files: $((after - before)) reopens in 8 s"
+[ "$((after - before))" -le 6 ] || exit 1
+rm -r "$copy"
+start_writer
+sleep 3
+check_moving "written again after the copy"
+
+kill -TERM "$GW"
+wait "$GW" || [ $? = 143 ]
 echo "reopen ok"

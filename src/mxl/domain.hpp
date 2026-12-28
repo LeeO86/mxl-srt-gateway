@@ -59,6 +59,8 @@ public:
     [[nodiscard]] std::string const& path() const;
     [[nodiscard]] std::string const& id() const;
     void garbageCollect();
+    // True when the flow's newest grain or sample is less than 500 ms old.
+    [[nodiscard]] bool flowLive(std::string const& flowId) const;
 #if SRTGW_WITH_MXL
     [[nodiscard]] mxlInstance instance() const;
     // mxlCreateFlowWriter, never while garbageCollect runs, retried once. A flow left by a killed
@@ -133,9 +135,11 @@ public:
     void close();
     [[nodiscard]] bool isOpen() const;
     // True when the flow this reader maps is gone: its data file is missing or has another
-    // device/inode than at open, or MXL reported the flow invalid. The reader then reads the
-    // deleted files, and only a new open reads the writer's new flow.
+    // device/inode than at open. The reader then reads the deleted files, and only a new open
+    // reads the writer's new flow.
     [[nodiscard]] bool replaced() const;
+    // True when MXL reported the flow invalid.
+    [[nodiscard]] bool invalid() const { return invalid_; }
     [[nodiscard]] std::uint64_t head() const;
     [[nodiscard]] VideoFormat format() const;
     bool read(std::uint64_t index, std::uint64_t timeoutNs, std::vector<std::uint8_t>& payload, bool* invalid);
@@ -169,8 +173,9 @@ public:
     bool open(MxlDomain& domain, std::string const& flowId);
     void close();
     [[nodiscard]] bool isOpen() const;
-    // See MxlVideoReader::replaced.
+    // See MxlVideoReader.
     [[nodiscard]] bool replaced() const;
+    [[nodiscard]] bool invalid() const { return invalid_; }
     [[nodiscard]] int channels() const;
     // The flow's head sample index (0 when closed).
     [[nodiscard]] std::uint64_t head() const;

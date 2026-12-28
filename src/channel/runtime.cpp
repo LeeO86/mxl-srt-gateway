@@ -81,7 +81,6 @@ void ChannelManager::loadRoutes()
         route.active = json::fieldBool(value, "active", false);
         route.domainId = json::fieldString(value, "domain_id", "");
         route.flowId = json::fieldString(value, "flow_id", "");
-        route.mirror = json::fieldBool(value, "mirror", false);
         route.senderId = json::fieldString(value, "sender_id", "");
         return route;
     };
@@ -99,16 +98,8 @@ void ChannelManager::loadRoutes()
     log::info("routes_loaded", {{"path", path}});
 }
 
-void ChannelManager::saveRoutes() const
+std::string ChannelManager::routesJson() const
 {
-    auto const dir = store_.config().stateDir;
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    if (ec)
-    {
-        log::warn("routes_not_saved", {{"path", dir}, {"error", ec.message()}});
-        return;
-    }
     picojson::object root;
     std::map<std::string, int> ids;
     for (auto const& item : videoRoutes_)
@@ -124,7 +115,6 @@ void ChannelManager::saveRoutes() const
         obj["active"] = picojson::value(route.active);
         obj["domain_id"] = picojson::value(route.domainId);
         obj["flow_id"] = picojson::value(route.flowId);
-        obj["mirror"] = picojson::value(route.mirror);
         obj["sender_id"] = picojson::value(route.senderId);
         return picojson::value(obj);
     };
@@ -141,9 +131,28 @@ void ChannelManager::saveRoutes() const
         }
         root[item.first] = picojson::value(channel);
     }
+    return picojson::value(root).serialize();
+}
+
+void ChannelManager::saveRoutes() const
+{
+    auto const dir = store_.config().stateDir;
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec)
+    {
+        log::warn("routes_not_saved", {{"path", dir}, {"error", ec.message()}});
+        return;
+    }
     auto const path = dir + "/routes.json";
+    std::lock_guard const fileLock{routesFileMu_};
+    std::string text;
+    {
+        std::lock_guard const lock{mu_};
+        text = routesJson();
+    }
     std::string error;
-    if (!replaceFile(path, picojson::value(root).serialize() + "\n", &error))
+    if (!replaceFile(path, text + "\n", &error))
     {
         log::warn("routes_not_saved", {{"path", path}, {"error", error}});
     }
@@ -255,7 +264,7 @@ void ChannelManager::launch(ChannelConfig const& channel)
         auto encoder = channel.encoder.empty() ? config.encoder : channel.encoder;
         auto configured = channel;
         configured.announceAddress = config.hostAddress;
-        slot.egress = std::make_unique<EgressPipeline>(configured, encoder, [this](std::string const& id, std::string const& flow, bool* mirror) { return openInput(id, flow, mirror); },
+        slot.egress = std::make_unique<EgressPipeline>(configured, encoder, [this](std::string const& id, std::string const& flow, std::string const& current, bool* mirror) { return openInput(id, flow, current, mirror); },
             [this, id = channel.id](bool video) { return route(id, video); });
     }
     IngestPipeline* ingest = nullptr;
@@ -277,53 +286,71 @@ void ChannelManager::launch(ChannelConfig const& channel)
     }
 }
 
-std::shared_ptr<MxlDomain> ChannelManager::openInput(std::string const& domainId, std::string const& flowId, bool* mirror)
+std::shared_ptr<MxlDomain> ChannelManager::openInput(std::string const& domainId, std::string const& flowId, std::string const& current, bool* mirror)
 {
     auto const config = store_.config();
-    if (mirror != nullptr)
-    {
-        *mirror = false;
-    }
+    *mirror = false;
     if (domainId.empty())
     {
         return nullptr;
     }
-    std::string path = domainId == config.mxlOutputDomainId ? config.mxlOutputDomainDir : std::string{};
-    bool isMirror = false;
-    // A mirror has the id of its origin, so there can be two: the one that has the flow, and with
-    // the flow in both (or in none) the origin.
-    int best = -1;
+    // A mirror has the id of its origin, so there can be more than one directory with it. The files
+    // of a dead writer stay, so the flow's directory does not say that the flow is alive.
+    std::vector<DomainRecord> withFlow;
+    std::vector<DomainRecord> without;
     for (auto const& domain : scanDomains(config.mxlDomainScanPath))
     {
         FlowFileId file;
-        int const rank = domain.id != domainId ? -1 : (flowFileId(domain.path, flowId, &file) ? 2 : 0) + (domain.mirror ? 0 : 1);
-        if (rank > best)
+        if (domain.id == domainId)
         {
-            best = rank;
-            isMirror = domain.mirror;
-            path = domain.path;
+            (flowFileId(domain.path, flowId, &file) ? withFlow : without).push_back(domain);
         }
-    }
-    if (mirror != nullptr)
-    {
-        *mirror = isMirror;
-    }
-    if (path.empty())
-    {
-        return nullptr;
     }
     // A new MXL instance for each caller: MXL shares one reader per flow id within an instance,
     // so a reader still open elsewhere in a shared instance would hand back the deleted files of
     // a re-created flow.
-    try
+    auto const open = [&](DomainRecord const& domain) -> std::shared_ptr<MxlDomain> {
+        try
+        {
+            *mirror = domain.mirror;
+            return std::make_shared<MxlDomain>(domain.path, domainId, config.historyDurationNs, false);
+        }
+        catch (std::exception const& ex)
+        {
+            log::warn("mxl_input_domain_failed", {{"id", domainId}, {"error", ex.what()}});
+            return nullptr;
+        }
+    };
+    if (withFlow.size() > 1 || !current.empty())
     {
-        return std::make_shared<MxlDomain>(path, domainId, config.historyDurationNs, false);
+        for (auto const& domain : withFlow)
+        {
+            auto const candidate = domain.path == current ? nullptr : open(domain);
+            if (candidate && candidate->flowLive(flowId))
+            {
+                return candidate;
+            }
+        }
     }
-    catch (std::exception const& ex)
+    if (!current.empty())
     {
-        log::warn("mxl_input_domain_failed", {{"id", domainId}, {"error", ex.what()}});
         return nullptr;
     }
+    // Written nowhere now: a directory with the flow before one without, the origin before a mirror.
+    for (auto const* list : {&withFlow, &without})
+    {
+        for (bool const wanted : {false, true})
+        {
+            for (auto const& domain : *list)
+            {
+                if (domain.mirror == wanted)
+                {
+                    return open(domain);
+                }
+            }
+        }
+    }
+    return domainId == config.mxlOutputDomainId ? open({config.mxlOutputDomainDir, domainId, false}) : nullptr;
 }
 
 void ChannelManager::supervise()
@@ -392,25 +419,12 @@ void ChannelManager::supervise()
 
 void ChannelManager::setRoute(std::string const& id, bool video, FlowRoute route)
 {
-    auto const config = store_.config();
-    for (auto const& domain : scanDomains(config.mxlDomainScanPath))
     {
-        if (domain.id == route.domainId)
-        {
-            route.mirror = domain.mirror;
-        }
+        std::lock_guard const lock{mu_};
+        route.generation = ++routeGeneration_;
+        log::info("route_updated", {{"channel", id}, {"kind", video ? "video" : "audio"}, {"flow", route.flowId}});
+        (video ? videoRoutes_ : audioRoutes_)[id] = std::move(route);
     }
-    std::lock_guard const lock{mu_};
-    route.generation = ++routeGeneration_;
-    if (video)
-    {
-        videoRoutes_[id] = std::move(route);
-    }
-    else
-    {
-        audioRoutes_[id] = std::move(route);
-    }
-    log::info("route_updated", {{"channel", id}, {"kind", video ? "video" : "audio"}, {"flow", video ? videoRoutes_[id].flowId : audioRoutes_[id].flowId}});
     saveRoutes();
 }
 
