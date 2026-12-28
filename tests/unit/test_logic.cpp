@@ -408,7 +408,14 @@ TEST_CASE("the history duration has three names that must agree in the environme
         doctest::Contains("MXL_HISTORY_DURATION_NS and MXL_HISTORY_DURATION_MS"), ConfigError);
     CHECK_THROWS_AS(load({}, {{"MXL_HISTORY_DURATION_MS", "300"}, {"SRTGW_HISTORY_DURATION_NS", "200000000"}}), ConfigError);
     CHECK_THROWS_WITH_AS(load({}, {{"MXL_HISTORY_DURATION_NS", "200ms"}}), doctest::Contains("MXL_HISTORY_DURATION_NS"), ConfigError);
-    CHECK_THROWS_AS(load({}, {{"MXL_HISTORY_DURATION_MS", "0"}}), ConfigError);
+    for (char const* harmless : {"300 ", " 300", "+300", "300\n"})
+    {
+        CHECK_MESSAGE(load({}, {{"MXL_HISTORY_DURATION_MS", harmless}}).config.historyDurationNs == 300000000, harmless);
+    }
+    for (char const* wrong : {"0", "-1", "+-1", "+", " ", "1000.5", "1000ms", "1 000"})
+    {
+        CHECK_THROWS_AS_MESSAGE(load({}, {{"MXL_HISTORY_DURATION_MS", wrong}}), ConfigError, wrong);
+    }
     // A saved file has both old names; editing the first one is enough.
     std::map<std::string, std::string> const saved = {{"MXL_HISTORY_DURATION_MS", "500"}, {"SRTGW_HISTORY_DURATION_NS", "1000000000"}};
     CHECK(load(saved, {}).config.historyDurationNs == 500000000);

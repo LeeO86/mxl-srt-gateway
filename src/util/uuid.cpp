@@ -89,6 +89,12 @@ bool isUuid(std::string_view text)
     return parseBytes(text).has_value();
 }
 
+bool sameUuid(std::string_view a, std::string_view b)
+{
+    auto const first = parseUuid(a);
+    return a == b || (first && first == parseUuid(b));
+}
+
 std::string uuidV5(std::string_view namespaceUuid, std::string_view name)
 {
     auto ns = parseBytes(namespaceUuid);
