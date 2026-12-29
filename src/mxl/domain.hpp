@@ -34,6 +34,9 @@ std::string domainsJson(std::vector<DomainRecord> const& domains, std::string co
 // Creates the directory and writes domain_def.json and options.json only when they are absent.
 // An existing domain_def.json with a different id is left untouched and reported in error.
 bool ensureOutputDomain(std::string const& path, std::string const& id, std::int64_t historyNs, std::string* error);
+// The id in the domain_def.json of `path` when it is another one than `id`; empty when it is the same
+// or there is none ("?" when the file has no id).
+std::string otherDomainId(std::string const& path, std::string const& id);
 // Deletes path when its domain_def.json id matches. Refuses an empty path, "/", a mismatched id, a path
 // with another domain inside, and one where another process writes a flow.
 bool removeOwnDomain(std::string const& path, std::string const& id);

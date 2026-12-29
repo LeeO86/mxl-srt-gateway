@@ -10,6 +10,7 @@ namespace srtgw
 struct ChannelMetrics
 {
     std::string id;
+    bool egress = false;
     int state = 0;
     double srtRttMs = 0;
     std::uint64_t pktLoss = 0;
@@ -28,6 +29,7 @@ struct ChannelMetrics
     std::uint64_t repeatedFrames = 0;
     std::uint64_t slateFrames = 0;
     std::uint64_t audioSilentGrains = 0;
+    std::uint64_t audioMissingSamples = 0;
     std::uint64_t avResyncsVideo = 0;
     std::uint64_t avResyncsAudio = 0;
     double avResyncJumpVideoMs = 0;
@@ -50,6 +52,14 @@ struct ChannelMetrics
     std::string targetFormat;
 };
 
+// An NMOS sender: "video", "audio 1", ... of an ingest channel, and whether its flow is written.
+struct SenderMetrics
+{
+    std::string channel;
+    std::string sender;
+    bool enabled = true;
+};
+
 struct ProcessMetrics
 {
     double residentBytes = 0;
@@ -57,6 +67,7 @@ struct ProcessMetrics
     bool nmosRegistered = false;
     bool timingTrusted = false;
     std::vector<ChannelMetrics> channels;
+    std::vector<SenderMetrics> senders;
 };
 
 std::string renderMetrics(ProcessMetrics const& metrics);

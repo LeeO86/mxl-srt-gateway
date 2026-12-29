@@ -6,7 +6,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import Meters from "./Meters.vue";
 import Pill from "./Pill.vue";
-import { STATE_TEXT, fmtBitrate, num, stateKind } from "../api.js";
+import { STATE_TEXT, channelNotes, fmtBitrate, num, stateKind } from "../api.js";
 import { live, setEnabled, startLive, statusById, stopLive } from "../store.js";
 
 const params = new URLSearchParams(location.search);
@@ -115,7 +115,7 @@ onUnmounted(() => {
       </div>
       <Meters v-if="!egress" :peaks="s.meters || []" :label="`${channel.label || channel.id} MXL audio levels`" />
       <p v-if="s.error" class="alarm bad">{{ s.error }}</p>
-      <p v-for="a in s.alarms || []" :key="a" class="alarm">{{ a }}</p>
+      <p v-for="a in [...channelNotes(channel, s), ...(s.alarms || [])]" :key="a" class="alarm">{{ a }}</p>
     </template>
     <div v-else class="empty">{{ live.error || `Waiting for channel ${id}…` }}</div>
     <div v-if="live.actionError" class="widget-error" title="Dismiss" @click="live.actionError = ''">{{ live.actionError }}</div>

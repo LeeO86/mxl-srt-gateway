@@ -178,6 +178,8 @@ std::string infoJson(Config const& config);
 bool isRestartKey(std::string const& key);
 std::vector<std::string> globalKeys();
 void validateConfig(Config const& config);
+// The labels more than one channel has, with those channels' ids.
+std::map<std::string, std::vector<std::string>> duplicateLabels(Config const& config);
 std::string assignListenerPort(Config const& config, ChannelConfig const& channel);
 
 AccessPolicy policyFor(SrtEndpointConfig const& endpoint);

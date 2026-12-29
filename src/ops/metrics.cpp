@@ -113,6 +113,10 @@ std::string renderMetrics(ProcessMetrics const& metrics)
         out.add("counter", "egress_repeated_frames_total", only, channel.repeatedFrames);
         out.add("counter", "egress_slate_frames_total", only, channel.slateFrames);
         out.add("counter", "egress_audio_silent_grains_total", only, channel.audioSilentGrains);
+        if (channel.egress)
+        {
+            out.add("counter", "input_missing_samples_total", "{input=\"" + id + "\"}", channel.audioMissingSamples);
+        }
         out.add("gauge", "audio_drift_ppm", only, channel.audioDriftPpm);
         out.add("gauge", "audio_fifo_ms", only, channel.audioFifoMs);
         out.add("counter", "ingest_audio_underrun_samples_total", only, channel.audioUnderrunSamples);
@@ -135,6 +139,10 @@ std::string renderMetrics(ProcessMetrics const& metrics)
         latency << "mxl_srt_gateway_encode_latency_seconds_bucket{channel=\"" << id << "\",le=\"+Inf\"} " << channel.encodeLatencyCount << "\n";
         latency << "mxl_srt_gateway_encode_latency_seconds_sum{channel=\"" << id << "\"} " << channel.encodeLatencySum << "\n";
         latency << "mxl_srt_gateway_encode_latency_seconds_count{channel=\"" << id << "\"} " << channel.encodeLatencyCount << "\n";
+    }
+    for (auto const& sender : metrics.senders)
+    {
+        out.add("gauge", "sender_enabled", "{channel=\"" + sender.channel + "\",sender=\"" + sender.sender + "\"}", sender.enabled ? 1.0 : 0.0);
     }
     out.add("gauge", "nmos_registered", "", metrics.nmosRegistered ? 1.0 : 0.0);
     out.add("gauge", "timing_trusted", "", metrics.timingTrusted ? 1.0 : 0.0);

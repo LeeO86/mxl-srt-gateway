@@ -1,8 +1,8 @@
 name: Container
 
-# main -> nightly-dev + git-<sha7>; a vX.Y.Z tag -> X.Y.Z / X.Y / X, then the GitHub release with the
-# CHANGELOG section, the image digest and the deploy manifests. Tags are never moved. A pull request
-# only builds.
+# main -> nightly-dev + git-<sha7>; a vX.Y.Z tag -> all tests of ci.yaml, then the image X.Y.Z, then the
+# GitHub release with the CHANGELOG section, the image digest and the deploy manifests. A release tag
+# is never moved, and there is no moving X.Y or X. A pull request only builds.
 on:
   push:
     branches: [main]
@@ -19,7 +19,17 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  tests:
+    # Every tag, also a manual run on one.
+    if: startsWith(github.ref, 'refs/tags/')
+    uses: ./.github/workflows/ci.yaml
+    permissions:
+      contents: read
+
   build-and-push:
+    # Without a tag the tests are skipped here (they run as their own workflow).
+    needs: tests
+    if: ${{ !cancelled() && (needs.tests.result == 'success' || (needs.tests.result == 'skipped' && !startsWith(github.ref, 'refs/tags/'))) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -45,11 +55,15 @@ jobs:
       - name: Check a release tag
         # It must match the version in CMakeLists.txt, in src/version.hpp (the one the binary reports)
         # and in the deploy files, the CHANGELOG must have its section, and a release image is never
-        # pushed twice.
-        if: startsWith(github.ref, 'refs/tags/v')
+        # pushed twice. For every tag, because a tag without the v would also give an image tag X.Y.Z.
+        if: startsWith(github.ref, 'refs/tags/')
         env:
           IMAGE: ${{ steps.image.outputs.name }}
         run: |
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "::error::a release tag is vX.Y.Z, not ${GITHUB_REF#refs/tags/}"
+            exit 1
+          fi
           tag="${GITHUB_REF#refs/tags/v}"
           cmake="$(sed -n 's/^ *VERSION \([0-9.]*\)$/\1/p' CMakeLists.txt | head -n 1)"
           if [[ "$tag" != "$cmake" ]]; then
@@ -70,8 +84,13 @@ jobs:
             echo "::error file=CHANGELOG.md::no section for $tag"
             exit 1
           fi
-          if docker buildx imagetools inspect "${IMAGE}:${tag}" >/dev/null 2>&1; then
+          if answer="$(docker buildx imagetools inspect "${IMAGE}:${tag}" 2>&1)"; then
             echo "::error::${IMAGE}:${tag} already exists; a release tag is never moved (tag a new version instead)"
+            exit 1
+          fi
+          # Only the registry's "not found" says that it does not exist, not a timeout or a refusal.
+          if ! grep -qE "${IMAGE}:${tag}: not found|manifest unknown" <<< "$answer"; then
+            echo "::error::cannot tell whether ${IMAGE}:${tag} exists: $answer"
             exit 1
           fi
 
@@ -81,8 +100,6 @@ jobs:
           images: ${{ steps.image.outputs.name }}
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
             type=raw,value=nightly-dev,enable=${{ github.ref == 'refs/heads/main' }}
             type=sha,prefix=git-,format=short
           flavor: |
@@ -107,7 +124,8 @@ jobs:
           cache-to: type=gha,mode=max
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Named explicitly: with an own condition above, the default one would also look at skipped jobs.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build-and-push.result == 'success' }}
     needs: build-and-push
     runs-on: ubuntu-24.04
     permissions:

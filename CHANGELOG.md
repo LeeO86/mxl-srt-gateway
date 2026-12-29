@@ -1,5 +1,29 @@
 # Changelog
 
+## [Unreleased]
+
+A controller can now switch a sender off and on, wrong settings end the start instead of being ignored, and `/livez` sees a media thread that hangs.
+
+### Changes to know before the update
+
+- **IS-05 `master_enable: false` on a sender now stops the writing.** Its MXL flow is removed from the output domain, so every reader loses it. Before, the flow was still written. The SRT input stays connected and its status visible, other senders go on, and `master_enable: true` writes the same flow id again within a second. The state survives a restart (new file `STATE_DIR/senders.json`; older versions ignore it and write all flows). A `false` for a stopped channel counts when the channel starts. A controller that has sent `false` without any effect until now takes the signal away with this version.
+- **A wrong yes/no value ends the start with exit 78.** `NMOS_DNS_SD` and `MXL_CLEANUP_ON_EXIT` take `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`. Before, a typing error counted as "no". This also applies to the configuration file.
+- **`MXL_HISTORY_DURATION_NS` now works**: it is a second name of `MXL_HISTORY_DURATION_MS`, in nanoseconds. A value that was set and ignored before now takes effect when the gateway creates `options.json`. When the environment has more than one name of this setting and they differ, the start ends with exit 78.
+- **The history must be a whole number above 0**, in the environment and in the configuration file. These started before and end with exit 78 now: `1000.5` and `1000ms` (counted as `1000`), `0` and negative values. Spaces around the number and a leading `+` are still accepted.
+- **An output directory with another domain id ends with exit 78** when `MXL_OUTPUT_DOMAIN_ID` was set (75 before). Nothing is written there, as before. Without the setting it stays 75.
+- **`/livez` answers 503 when a media thread has not moved for 10 s**, and names it in the body and in the log (`media_thread_stalled`). With a liveness probe, Kubernetes then restarts the pod. A missing input, SRT peer or registry never causes it.
+- **No more image tags `X.Y` and `X`.** Use the full version or the digest. The existing ones stay where they are.
+
+### New
+
+- Metrics `mxl_srt_gateway_sender_enabled{channel,sender}` and `mxl_srt_gateway_input_missing_samples_total{input}` (audio samples an egress did not get in time from its open flow). Existing metrics are unchanged.
+- The log says who switched a sender: `sender_enabled` and `sender_disabled` with channel, sender and the address of the client.
+- The channel status has `senders` (name, id, enabled) and `label_duplicate`. The UI shows a sender that is off as "off by NMOS".
+- Two channels with the same label give a warning in the log (`channel_label_duplicate`) and in the UI. They are still accepted.
+- `THIRD_PARTY_LICENSES.md` lists everything the image ships, and the image has the licence texts in `/usr/share/doc/`.
+- A release image is built only after all unit and integration tests of its commit have passed.
+- Tests `sender_switch.sh`, `start_errors.sh` and `liveness.sh` in `tests/integration/`.
+
 ## 1.6.0 (2026-12-28)
 
 This version makes the egress react correctly when a source stops, moves or has its audio elsewhere, repairs the configuration import and the NMOS state, and keeps the gateway ready when the registry is lost.

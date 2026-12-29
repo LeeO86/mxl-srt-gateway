@@ -17,7 +17,8 @@ configured in the UI, the REST API or `SRTGW_CONFIG_FILE`.
 
 The container image links libx264 and libx265, so the image is
 **GPL-2.0-or-later**. The gateway sources in this repository stay MIT. See
-`THIRD_PARTY_NOTICES.md`.
+`THIRD_PARTY_NOTICES.md`, and `THIRD_PARTY_LICENSES.md` for everything the image
+ships (its own list and the licence texts are in `/usr/share/doc/` of the image).
 
 ## Prefer caller mode
 
@@ -51,6 +52,9 @@ tests/integration/egress_gaps.sh ./build/mxl-srt-gateway
 tests/integration/hevc_fields.sh ./build/mxl-srt-gateway
 tests/integration/nmos_state.sh ./build/mxl-srt-gateway
 tests/integration/readiness.sh ./build/mxl-srt-gateway
+tests/integration/sender_switch.sh ./build/mxl-srt-gateway
+tests/integration/start_errors.sh ./build/mxl-srt-gateway
+tests/integration/liveness.sh ./build/mxl-srt-gateway
 tests/integration/ui_slow_client.sh ./build/mxl-srt-gateway
 ```
 
@@ -70,8 +74,10 @@ It is labelled `io.dmf.mxl.revision`.
 
 Environment overrides the JSON file (`SRTGW_CONFIG_FILE`), which overrides the
 defaults. Unknown environment variables are ignored. Invalid configuration
-exits **78**. A port that cannot be bound, or a domain that cannot be created,
-exits **75**. SIGTERM exits **143**. A clean run that is stopped another way
+exits **78**: also a yes/no setting that is not `true`/`false`, `1`/`0`, `yes`/`no`
+or `on`/`off`, an unknown `LOG_LEVEL`, and an `MXL_OUTPUT_DOMAIN_DIR` that belongs to
+another domain than the `MXL_OUTPUT_DOMAIN_ID` that was set (nothing is written there).
+A port that cannot be bound, or a domain that cannot be created, exits **75**. SIGTERM exits **143**. A clean run that is stopped another way
 exits **0**. On SIGTERM every channel is asked to stop at once and they end in
 parallel: reconnect backoffs and a caller's connect wake within 20 ms, so a
 gateway with any number of channels, connected or not, exits in under a second
@@ -79,7 +85,8 @@ on the lab host (`tests/integration/stop.sh`; the Kubernetes examples give 30 s,
 `terminationGracePeriodSeconds`).
 
 State the process writes (the config file when `SRTGW_CONFIG_FILE` points
-there, and `routes.json` for IS-05 activations) lives under `STATE_DIR`
+there, `routes.json` for the IS-05 connections of the receivers and `senders.json`
+for the senders that NMOS switched off) lives under `STATE_DIR`
 (default `/config`). Mount that directory if it must survive a restart.
 Passphrases are stored in the config file in plain text, because that file is
 the secret; they are never logged and are omitted from the API unless
@@ -93,8 +100,8 @@ the secret; they are never logged and are omitted from the API unless
 | `SRT_PORT_RANGE` | `9000-9099` | listener ports this process may bind |
 | `MXL_DOMAIN_SCAN_PATH` | `/Volumes/mxl` | parent of every domain directory, mirrors included |
 | `MXL_OUTPUT_DOMAIN_DIR` | `/Volumes/mxl/srtgw-<seed>` | this function's domain, created if missing |
-| `MXL_OUTPUT_DOMAIN_ID` | UUIDv5 from `NMOS_SEED` | stable domain id. An existing `domain_def.json` with a different id is not overwritten |
-| `MXL_HISTORY_DURATION_MS` | `1000` | `history_duration` written when this process creates `options.json`. `SRTGW_HISTORY_DURATION_NS` is the old name |
+| `MXL_OUTPUT_DOMAIN_ID` | UUIDv5 from `NMOS_SEED` | stable domain id. An existing `domain_def.json` with a different id is not overwritten: exit 78 when this id was set, 75 when it is the default |
+| `MXL_HISTORY_DURATION_MS` | `1000` | `history_duration` written when this process creates `options.json`; a whole number above 0. `MXL_HISTORY_DURATION_NS` (in ns, the name the other media functions use) and `SRTGW_HISTORY_DURATION_NS` (the old name) are the same setting; names set in the environment must agree, otherwise exit 78 |
 | `MXL_CLEANUP_ON_EXIT` | `false` | on SIGTERM, delete only this function's output domain directory (not when another domain is inside it or another process still writes a flow in it) |
 | `STATE_DIR` | `/config` | writable state directory |
 | `SHUTDOWN_TIMEOUT_S` | `10` | bound on SIGTERM work |
@@ -109,7 +116,7 @@ the secret; they are never logged and are omitted from the API unless
 | `NMOS_HOST_ADDRESS` | first non-loopback IPv4, looked up at every start | address announced on the node, in IS-05, and in the UI request line. Must be an IPv4 literal, not `0.0.0.0`, `127.0.0.1` or a hostname. `SRTGW_PUBLIC_IP` is the same setting |
 | `SRT_PEER_URL_HOST` | empty | host name or IP in the channels' `peer_url` (the copyable `srt://` line) instead of the announced address, e.g. the node's or an edge's name when the announced address is a pod IP that nobody outside the cluster can reach. Only the peer URL uses it |
 | `HOST_ID` | hostname | identity used in the default seed. It is not announced as an address |
-| `LOG_LEVEL` | `info` | |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 | `SRTGW_CONFIG_FILE` | unset | JSON file of the settings above plus `channels`. When it does not exist yet but its directory does, the gateway starts without channels (error `config_file_missing` in the log and `"config_file_missing": true` in `GET /api/v1/info`) and the first change creates it. Without the directory: exit 78 |
 
 A change of any setting but `LOG_LEVEL` needs a restart (`restart_required` in
@@ -123,14 +130,21 @@ input flows, and a registry that is lost later does not change the code: the bod
 has `nmos_registered` (false and the metric 0 also without a registry, so alert on it
 only where one is set) and `timing_trusted` (false when
 the host's `CLOCK_TAI` is not 37 s ahead of UTC; also an error `tai_offset_wrong`
-in the log at the start). `/livez` is 200 while the process is up.
+in the log at the start). `/livez` is 200 while the process answers, and 503 when a
+media thread of a channel (`tx1 egress`, `rx1 ingest`: the loop that reads or writes
+the MXL grains) has not moved for 10 s; the body names it, and so does the error
+`media_thread_stalled` in the log. A missing input, SRT peer or registry never does
+that, nor a channel that starts or stops.
 `/metrics` is Prometheus text with the `mxl_srt_gateway_` prefix: per channel
 state, SRT statistics, frames, frame sync, audio, decode and encode rates,
 `codec_delay_ms`, `encode_latency_seconds`, `codec_info`, `failover_active`,
 `mxl_flow_reopens_total` (label `reason`: `recreated`, `stalled`),
 `av_resyncs_total` and `av_resync_jump_ms` (label `essence`: `video`, `audio`),
 `egress_repeated_frames_total`, `egress_slate_frames_total`,
-`egress_audio_silent_grains_total`, `ingest_audio_underrun_samples_total`,
+`egress_audio_silent_grains_total`, `input_missing_samples_total` (label `input`, the
+egress channel: audio samples that the open MXL flow did not have in time),
+`ingest_audio_underrun_samples_total`, `sender_enabled` (labels `channel`, `sender`
+`video`, `audio 1`, …: 0 when the sender is off),
 `audio_hold_ms`, `srt_connect_failures_total` (failed connect
 attempts of a caller or rendezvous channel's main link); per process `build_info`
 (labels `version`, `mxl`), `nmos_registered`, `timing_trusted`,
@@ -297,7 +311,20 @@ is another flow id**: receivers of that flow have to be connected again.
 NMOS labels are `<channel label> video` for the video sender or receiver and
 `<channel label> audio` for the audio; the group hints are `<channel label>:Video`
 and `<channel label>:Audio <n>`. Give each channel its own label: two channels with
-the same one cannot be told apart by label.
+the same one cannot be told apart by label. The gateway accepts it, warns in the
+log (`channel_label_duplicate`) and shows it in the UI (`label_duplicate` in the status).
+
+**A controller can switch a sender off** (IS-05 `master_enable: false`): the gateway
+stops writing that flow and removes it from the output domain. The SRT input stays
+connected, its status stays visible, the other senders of the channel go on, and the
+sender stays in the NMOS registry with its flow id. `master_enable: true` writes the
+same flow id again, with the first grain within a second. The state survives a restart
+(`STATE_DIR/senders.json`) and does not change `/readyz`. The channel status has it in
+`senders`, the UI shows the sender as "off by NMOS". While a channel is stopped its
+senders are not active; `master_enable: true` is refused then (400, start the channel
+first), `false` is kept for its next start. A scheduled activation is kept in memory
+only: a scheduled "off" is lost when the gateway restarts before its time. The log has `sender_enabled` and
+`sender_disabled` with the address of the client.
 
 Shared memory per ingest and second of history (`MXL_HISTORY_DURATION_MS`): video
 5.5 MB per 1080-line frame, about 280 MB at 1080p50; audio about 0.4 MB per

@@ -4,7 +4,7 @@
 import { computed, inject, ref } from "vue";
 import Meters from "./Meters.vue";
 import Pill from "./Pill.vue";
-import { STATE_TEXT, fmtBitrate, num, stateKind } from "../api.js";
+import { STATE_TEXT, channelNotes, fmtBitrate, num, stateKind } from "../api.js";
 import { selectChannel, statusById, view } from "../store.js";
 
 const props = defineProps({ channel: { type: Object, required: true } });
@@ -68,7 +68,7 @@ function open(tab) {
     </div>
     <Meters v-if="!egress" :peaks="s.meters || []" :label="`${channel.label} MXL audio levels`" />
     <p v-if="s.error" class="alarm bad">{{ s.error }}</p>
-    <p v-for="a in s.alarms || []" :key="a" class="alarm">{{ a }}</p>
+    <p v-for="a in [...channelNotes(channel, s), ...(s.alarms || [])]" :key="a" class="alarm">{{ a }}</p>
     <div class="actions" style="margin-top: 0.6rem">
       <button class="btn small secondary" @click="open('audio')">Audio</button>
       <button class="btn small secondary" @click="open('channels')">Settings</button>

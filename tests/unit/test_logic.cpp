@@ -14,6 +14,7 @@
 #include "srt/access.hpp"
 #include "srt/url.hpp"
 #include "util/file.hpp"
+#include "util/heartbeat.hpp"
 #include "util/jsonutil.hpp"
 #include "util/net.hpp"
 #include "util/uuid.hpp"
@@ -92,9 +93,9 @@ TEST_CASE("the exports have every setting")
     auto const file = json::parse(configToJson(loaded, true), nullptr);
     for (auto const& key : globalKeys())
     {
-        CHECK_MESSAGE(json::has(file, key), key);
-        // The one alias the environment export leaves out.
-        CHECK_MESSAGE((env.find(key + "=") != std::string::npos || key == "SRTGW_HISTORY_DURATION_NS"), key);
+        // The history duration has three names; the file has two of them, the environment export one.
+        CHECK_MESSAGE((json::has(file, key) || key == "MXL_HISTORY_DURATION_NS"), key);
+        CHECK_MESSAGE((env.find(key + "=") != std::string::npos || key == "SRTGW_HISTORY_DURATION_NS" || key == "MXL_HISTORY_DURATION_NS"), key);
     }
 }
 
@@ -161,7 +162,7 @@ TEST_CASE("platform settings keep aliases and reject bad announce addresses")
     CHECK_THROWS_AS(loadFromSources({}, "", {{"SRTGW_PUBLIC_IP", "127.0.0.1"}}), ConfigError);
     CHECK_THROWS_AS(loadFromSources({}, "", {{"NMOS_HOST_ADDRESS", "0.0.0.0"}}), ConfigError);
 
-    auto const ms = loadFromSources({}, "", {{"MXL_HISTORY_DURATION_MS", "2500"}, {"SRTGW_HISTORY_DURATION_NS", "5"}});
+    auto const ms = loadFromSources({}, "", {{"MXL_HISTORY_DURATION_MS", "2500"}, {"SRTGW_HISTORY_DURATION_NS", "2500000000"}});
     CHECK(ms.config.historyDurationNs == 2500LL * 1000000LL);
     auto const ns = loadFromSources({}, "", {{"SRTGW_HISTORY_DURATION_NS", "2000000000"}});
     CHECK(ns.config.historyDurationNs == 2000000000LL);
@@ -363,6 +364,91 @@ TEST_CASE("saved settings keep the environment and flag a restart only for an ac
     store.replaceGlobals({{"DECODER", "cpu"}});
     CHECK(store.snapshot().restartRequired);
     CHECK(store.snapshot().config.decoder == "cpu");
+}
+
+TEST_CASE("yes/no settings and the log level take only known values")
+{
+    auto const load = [](std::map<std::string, std::string> env) {
+        env["NMOS_HOST_ADDRESS"] = "10.1.2.3";
+        return loadFromSources({}, "[]", env).config;
+    };
+    for (char const* yes : {"true", "1", "yes", "on", "TRUE", "On"})
+    {
+        CHECK(load({{"MXL_CLEANUP_ON_EXIT", yes}}).cleanupOnExit);
+        CHECK(load({{"NMOS_DNS_SD", yes}}).nmosDnsSd);
+    }
+    for (char const* no : {"false", "0", "no", "off", "OFF"})
+    {
+        CHECK_FALSE(load({{"MXL_CLEANUP_ON_EXIT", no}}).cleanupOnExit);
+        CHECK_FALSE(load({{"NMOS_DNS_SD", no}}).nmosDnsSd);
+    }
+    CHECK_THROWS_WITH_AS(load({{"MXL_CLEANUP_ON_EXIT", "ture"}}), doctest::Contains("MXL_CLEANUP_ON_EXIT"), ConfigError);
+    CHECK_THROWS_WITH_AS(load({{"NMOS_DNS_SD", "2"}}), doctest::Contains("NMOS_DNS_SD"), ConfigError);
+    CHECK_THROWS_WITH_AS(load({{"LOG_LEVEL", "verbose"}}), doctest::Contains("LOG_LEVEL"), ConfigError);
+
+    // A change through the API is checked too when the environment has the setting.
+    ConfigStore store(loadFromSources({}, "[]", {{"NMOS_HOST_ADDRESS", "10.1.2.3"}, {"LOG_LEVEL", "info"}}));
+    CHECK_THROWS_AS(store.replaceGlobals({{"LOG_LEVEL", "verbose"}}), ConfigError);
+    store.replaceGlobals({{"LOG_LEVEL", "DEBUG"}});
+    CHECK(store.config().logLevel == "debug");
+}
+
+TEST_CASE("the history duration has three names that must agree in the environment")
+{
+    auto const load = [](std::map<std::string, std::string> const& file, std::map<std::string, std::string> env) {
+        env["NMOS_HOST_ADDRESS"] = "10.1.2.3";
+        return loadFromSources(file, "[]", env);
+    };
+    CHECK(load({}, {}).config.historyDurationNs == 1000000000);
+    CHECK(load({}, {{"MXL_HISTORY_DURATION_NS", "200000000"}}).config.historyDurationNs == 200000000);
+    CHECK(load({}, {{"MXL_HISTORY_DURATION_MS", "300"}}).config.historyDurationNs == 300000000);
+    CHECK(load({}, {{"SRTGW_HISTORY_DURATION_NS", "400000000"}}).config.historyDurationNs == 400000000);
+    CHECK(load({}, {{"MXL_HISTORY_DURATION_NS", "200000000"}, {"MXL_HISTORY_DURATION_MS", "200"}}).config.historyDurationNs == 200000000);
+    CHECK_THROWS_WITH_AS(load({}, {{"MXL_HISTORY_DURATION_NS", "200000000"}, {"MXL_HISTORY_DURATION_MS", "300"}}),
+        doctest::Contains("MXL_HISTORY_DURATION_NS and MXL_HISTORY_DURATION_MS"), ConfigError);
+    CHECK_THROWS_AS(load({}, {{"MXL_HISTORY_DURATION_MS", "300"}, {"SRTGW_HISTORY_DURATION_NS", "200000000"}}), ConfigError);
+    CHECK_THROWS_WITH_AS(load({}, {{"MXL_HISTORY_DURATION_NS", "200ms"}}), doctest::Contains("MXL_HISTORY_DURATION_NS"), ConfigError);
+    for (char const* harmless : {"300 ", " 300", "+300", "300\n"})
+    {
+        CHECK_MESSAGE(load({}, {{"MXL_HISTORY_DURATION_MS", harmless}}).config.historyDurationNs == 300000000, harmless);
+    }
+    for (char const* wrong : {"0", "-1", "+-1", "+", " ", "1000.5", "1000ms", "1 000"})
+    {
+        CHECK_THROWS_AS_MESSAGE(load({}, {{"MXL_HISTORY_DURATION_MS", wrong}}), ConfigError, wrong);
+    }
+    // A saved file has both old names; editing the first one is enough.
+    std::map<std::string, std::string> const saved = {{"MXL_HISTORY_DURATION_MS", "500"}, {"SRTGW_HISTORY_DURATION_NS", "1000000000"}};
+    CHECK(load(saved, {}).config.historyDurationNs == 500000000);
+    auto const both = load(saved, {{"MXL_HISTORY_DURATION_NS", "200000000"}});
+    CHECK(both.config.historyDurationNs == 200000000);
+    CHECK(both.origin.at("MXL_HISTORY_DURATION_MS") == ValueOrigin::Env);
+}
+
+TEST_CASE("channels with the same label are found")
+{
+    auto const config = loadFromSources({}, R"([{"id":"a","label":"Cam","srt":{"local_port":9001}},{"id":"b","label":"Cam","srt":{"local_port":9002}},
+        {"id":"c","label":"Other","srt":{"local_port":9003}}])", {{"NMOS_HOST_ADDRESS", "10.1.2.3"}}).config;
+    auto const labels = duplicateLabels(config);
+    REQUIRE(labels.size() == 1);
+    CHECK(labels.at("Cam") == std::vector<std::string>{"a", "b"});
+}
+
+TEST_CASE("a heartbeat stalls only within its loop")
+{
+    Heartbeat beat;
+    CHECK_FALSE(beat.stalled(0));
+    beat.touch();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK_FALSE(beat.stalled(5));
+    beat.beat();
+    CHECK_FALSE(beat.stalled(1000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(beat.stalled(5));
+    beat.touch();
+    CHECK_FALSE(beat.stalled(15));
+    beat.end();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK_FALSE(beat.stalled(5));
 }
 
 TEST_CASE("an exported configuration can be imported again")
@@ -1721,6 +1807,11 @@ TEST_CASE("metrics render the channel set")
     metrics.channels.push_back(channel);
     channel.id = "in2";
     metrics.channels.push_back(channel);
+    channel.id = "out1";
+    channel.egress = true;
+    channel.audioMissingSamples = 1234567890;
+    metrics.channels.push_back(channel);
+    metrics.senders = {{"in1", "video", true}, {"in1", "audio 1", false}};
     metrics.cpuSeconds = 1234567.25;
     auto const text = renderMetrics(metrics);
     CHECK(text.find("mxl_srt_gateway_process_cpu_seconds 1234567.25\n") != std::string::npos);
@@ -1739,6 +1830,10 @@ TEST_CASE("metrics render the channel set")
     CHECK(text.find("mxl_srt_gateway_srt_connect_failures_total{channel=\"in1\"} 5") != std::string::npos);
     CHECK(text.find("mxl_srt_gateway_ingest_audio_underrun_samples_total{channel=\"in1\"} 960") != std::string::npos);
     CHECK(text.find("mxl_srt_gateway_audio_hold_ms{channel=\"in1\"} 372.5") != std::string::npos);
+    CHECK(text.find("mxl_srt_gateway_input_missing_samples_total{input=\"out1\"} 1234567890\n") != std::string::npos);
+    CHECK(text.find("missing_samples_total{input=\"in1\"}") == std::string::npos);
+    CHECK(text.find("mxl_srt_gateway_sender_enabled{channel=\"in1\",sender=\"video\"} 1\n") != std::string::npos);
+    CHECK(text.find("mxl_srt_gateway_sender_enabled{channel=\"in1\",sender=\"audio 1\"} 0\n") != std::string::npos);
     // Every metric has one TYPE line and its samples follow it in one group.
     std::set<std::string> families;
     std::string family;

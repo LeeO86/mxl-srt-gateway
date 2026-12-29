@@ -2,6 +2,7 @@
 
 #include "util/jsonutil.hpp"
 #include "util/logging.hpp"
+#include "util/uuid.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -65,6 +66,19 @@ void writeText(std::filesystem::path const& path, std::string const& text)
 }
 } // namespace
 
+std::string otherDomainId(std::string const& path, std::string const& id)
+{
+    auto const def = std::filesystem::path(path) / "domain_def.json";
+    std::error_code ec;
+    if (!std::filesystem::exists(def, ec))
+    {
+        return {};
+    }
+    std::string parseError;
+    auto const existing = json::fieldString(json::parse(readText(def), &parseError), "id", "");
+    return sameUuid(existing, id) ? "" : (existing.empty() ? "?" : existing);
+}
+
 bool ensureOutputDomain(std::string const& path, std::string const& id, std::int64_t historyNs, std::string* error)
 {
     std::error_code ec;
@@ -82,7 +96,7 @@ bool ensureOutputDomain(std::string const& path, std::string const& id, std::int
     {
         std::string parseError;
         auto const existing = json::fieldString(json::parse(readText(def), &parseError), "id", "");
-        if (existing != id)
+        if (!sameUuid(existing, id))
         {
             if (error != nullptr)
             {
@@ -116,7 +130,7 @@ bool removeOwnDomain(std::string const& path, std::string const& id)
     {
         std::string parseError;
         auto const existing = json::fieldString(json::parse(readText(def), &parseError), "id", "");
-        if (existing != id)
+        if (!sameUuid(existing, id))
         {
             log::error("mxl_domain_cleanup_refused", {{"path", path}, {"existing", existing}, {"wanted", id}});
             return false;
@@ -162,7 +176,7 @@ std::string domainsJson(std::vector<DomainRecord> const& domains, std::string co
         item["label"] = picojson::value(json::fieldString(def, "label", ""));
         item["path"] = picojson::value(domain.path);
         item["mirror"] = picojson::value(domain.mirror);
-        item["own"] = picojson::value(domain.id == ownId);
+        item["own"] = picojson::value(sameUuid(domain.id, ownId));
         picojson::array flows;
         std::error_code ec;
         for (auto const& entry : std::filesystem::directory_iterator(domain.path, ec))

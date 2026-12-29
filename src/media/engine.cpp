@@ -631,8 +631,13 @@ IngestPipeline::IngestPipeline(ChannelConfig config, std::shared_ptr<MxlDomain> 
     , videoFlow_(std::move(videoFlow))
     , audioFlows_(std::move(audioFlows))
     , decoderPref_(std::move(decoder))
+    , outputs_(1 + audioFlows_.size())
     , shared_(std::make_unique<Shared>())
 {
+    for (auto& output : outputs_)
+    {
+        output.store(true);
+    }
     status_.targetFormat = config_.target.label();
     status_.request = publicRequest(config_, config_.announceAddress.empty() ? config_.srt.localAddress : config_.announceAddress);
 }
@@ -669,6 +674,14 @@ void IngestPipeline::start()
     }
     io_ = std::thread([this] { runIo(); });
     clock_ = std::thread([this] { runClock(); });
+}
+
+void IngestPipeline::setOutput(std::size_t output, bool on)
+{
+    if (output < outputs_.size())
+    {
+        outputs_[output].store(on);
+    }
 }
 
 void IngestPipeline::requestStop()
@@ -1581,22 +1594,179 @@ void IngestPipeline::runIo()
     }
 }
 
+namespace
+{
+// The flow writers of an ingest channel; output 0 is the video, 1 the first audio output. Making or
+// removing a large flow takes several grains, so a thread of its own does it for an output that is
+// switched, and the clock thread goes on with the other flows.
+class IngestWriters
+{
+public:
+    struct Set
+    {
+        std::shared_ptr<MxlVideoWriter> video;
+        std::vector<std::shared_ptr<MxlAudioWriter>> audio;
+    };
+
+    IngestWriters(ChannelConfig const& config, std::shared_ptr<MxlDomain> domain, std::string const& videoFlow, std::vector<std::string> const& audioFlows,
+        std::vector<std::atomic<bool>> const& wanted)
+        : config_(config)
+        , domain_(std::move(domain))
+        , videoFlow_(videoFlow)
+        , audioFlows_(audioFlows)
+        , wanted_(wanted)
+        , outputs_(1 + std::min(audioFlows.size(), config.audioOutputs.size()))
+        , errors_(outputs_)
+        , nextTry_(outputs_, 0)
+    {
+        set_.audio.resize(outputs_ - 1);
+    }
+
+    ~IngestWriters()
+    {
+        stop_.store(true);
+        if (thread_.joinable())
+        {
+            thread_.join();
+        }
+    }
+
+    // Opens the flows that are on (throws when one cannot be opened), then follows the switches.
+    void start()
+    {
+        if (!domain_)
+        {
+            return;
+        }
+        for (std::size_t output = 0; output < outputs_; ++output)
+        {
+            if (wanted_[output].load())
+            {
+                open(output);
+            }
+        }
+        thread_ = std::thread([this] { run(); });
+    }
+
+    // For one grain: a writer is closed only when nobody has it any more.
+    [[nodiscard]] Set current() const
+    {
+        std::lock_guard const lock{mu_};
+        return set_;
+    }
+
+    // Why flows that were switched on again are not written.
+    [[nodiscard]] std::string error() const
+    {
+        std::lock_guard const lock{mu_};
+        std::string text;
+        for (auto const& item : errors_)
+        {
+            text += (text.empty() || item.empty() ? "" : "; ") + item;
+        }
+        return text;
+    }
+
+private:
+    [[nodiscard]] bool isOpen(std::size_t output) const
+    {
+        return output == 0 ? set_.video != nullptr : set_.audio[output - 1] != nullptr;
+    }
+
+    void open(std::size_t output)
+    {
+        auto const n = std::to_string(output);
+        if (output == 0)
+        {
+            auto writer = std::make_shared<MxlVideoWriter>(*domain_, videoFlow_, config_.label + " video", config_.label + ":Video", config_.target);
+            std::lock_guard const lock{mu_};
+            set_.video = std::move(writer);
+            return;
+        }
+        auto writer = std::make_shared<MxlAudioWriter>(*domain_, audioFlows_[output - 1], config_.label + " audio " + n, config_.label + ":Audio " + n,
+            config_.audioOutputs[output - 1].channels, config_.target.rate);
+        std::lock_guard const lock{mu_};
+        set_.audio[output - 1] = std::move(writer);
+    }
+
+    // Closing the writer removes the flow. The clock thread lets go of it at its next grain.
+    void close(std::size_t output)
+    {
+        std::shared_ptr<void> writer;
+        {
+            std::lock_guard const lock{mu_};
+            writer = output == 0 ? std::shared_ptr<void>(std::move(set_.video)) : std::shared_ptr<void>(std::move(set_.audio[output - 1]));
+        }
+        while (writer.use_count() > 1 && !stop_.load())
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    }
+
+    void setError(std::size_t output, std::string text)
+    {
+        std::lock_guard const lock{mu_};
+        errors_[output] = std::move(text);
+    }
+
+    void run()
+    {
+        while (!stop_.load())
+        {
+            for (std::size_t output = 0; output < outputs_ && !stop_.load(); ++output)
+            {
+                bool const on = wanted_[output].load();
+                if (!on)
+                {
+                    if (isOpen(output))
+                    {
+                        close(output);
+                    }
+                    setError(output, {});
+                    nextTry_[output] = 0;
+                }
+                else if (!isOpen(output) && monoNowMs() >= nextTry_[output])
+                {
+                    try
+                    {
+                        open(output);
+                        setError(output, {});
+                    }
+                    catch (std::exception const& ex)
+                    {
+                        setError(output, ex.what());
+                        nextTry_[output] = monoNowMs() + 1000;
+                        log::error("mxl_flow_writer_failed", {{"channel", config_.id}, {"error", ex.what()}});
+                    }
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+
+    ChannelConfig const& config_;
+    std::shared_ptr<MxlDomain> domain_;
+    std::string const& videoFlow_;
+    std::vector<std::string> const& audioFlows_;
+    std::vector<std::atomic<bool>> const& wanted_;
+    std::size_t outputs_;
+    // set_ is changed only by the thread that opens and closes; mu_ is for the clock thread.
+    mutable std::mutex mu_;
+    Set set_;
+    std::vector<std::string> errors_;
+    std::vector<std::int64_t> nextTry_;
+    std::atomic<bool> stop_{false};
+    std::thread thread_;
+};
+} // namespace
+
 void IngestPipeline::runClock()
 {
-    std::unique_ptr<MxlVideoWriter> video;
-    std::vector<std::unique_ptr<MxlAudioWriter>> audioWriters;
+    IngestWriters writers(config_, domain_, videoFlow_, audioFlows_, outputs_);
     try
     {
-        if (domain_)
-        {
-            video = std::make_unique<MxlVideoWriter>(*domain_, videoFlow_, config_.label + " video", config_.label + ":Video", config_.target);
-            for (std::size_t i = 0; i < audioFlows_.size() && i < config_.audioOutputs.size(); ++i)
-            {
-                audioWriters.push_back(std::make_unique<MxlAudioWriter>(*domain_, audioFlows_[i], config_.label + " audio " + std::to_string(i + 1),
-                    config_.label + ":Audio " + std::to_string(i + 1), config_.audioOutputs[i].channels, config_.target.rate));
-            }
-            flowsOpen_.store(true);
-        }
+        writers.start();
+        flowsOpen_.store(domain_ != nullptr);
     }
     catch (std::exception const& ex)
     {
@@ -1633,12 +1803,14 @@ void IngestPipeline::runClock()
     bool const topFieldFirst = config_.target.fieldOrder != "bff";
     while (!stop_.load())
     {
+        beat_.beat();
         std::uint64_t const nowIndex = grainIndexNow(config_.target.rate);
         if (nowIndex < index)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;
         }
+        auto const [video, audioWriters] = writers.current();
         if (nowIndex > index + 8)
         {
             index = nowIndex;
@@ -1889,7 +2061,7 @@ void IngestPipeline::runClock()
             {
                 applyMatrix(views, config_.audioOutputs[out], samples, mixed.data());
             }
-            if (out < audioWriters.size())
+            if (out < audioWriters.size() && audioWriters[out])
             {
                 std::uint64_t const end = static_cast<std::uint64_t>(sampleIndexAtGrain(static_cast<std::int64_t>(index + 1), config_.target.rate.num, config_.target.rate.den));
                 audioWriters[out]->write(end, mixed.data(), samples, config_.audioOutputs[out].channels);
@@ -1930,7 +2102,7 @@ void IngestPipeline::runClock()
             }
         }
         (void)outputs;
-        ++frames;
+        frames += video ? 1 : 0;
         if (monoNowMs() - lastJpeg > 1000 && haveChosen)
         {
             std::vector<std::uint8_t> packed;
@@ -1952,6 +2124,7 @@ void IngestPipeline::runClock()
         {
             status.state = "connecting";
         }
+        status.error = writers.error();
         status.peer = peer;
         status.srt = srtStats;
         status.connectFailure = connectFailure;
@@ -1984,6 +2157,7 @@ void IngestPipeline::runClock()
         publish(status);
         ++index;
     }
+    beat_.end();
 }
 
 EgressPipeline::EgressPipeline(ChannelConfig config, std::string encoder, DomainFn domains, RouteFn routes)
@@ -2034,6 +2208,8 @@ int writeEgress(void* opaque, std::uint8_t* buf, int size)
 #endif
 {
     auto* self = static_cast<EgressPipeline*>(opaque);
+    // A peer that does not take the data must not look like a stalled thread.
+    self->beat_.touch();
     if (self->livePrimary_ != nullptr && self->livePrimary_->connected())
     {
         self->livePrimary_->send(buf, size);
@@ -2173,6 +2349,7 @@ void EgressPipeline::run()
     std::uint64_t repeatedFrames = 0;
     std::uint64_t slateFrames = 0;
     std::uint64_t audioSilentGrains = 0;
+    std::uint64_t audioMissingSamples = 0;
     auto const started = std::chrono::steady_clock::now();
     std::int64_t lastJpeg = 0;
 
@@ -2454,6 +2631,7 @@ void EgressPipeline::run()
     double codecDelayMs = 0;
     while (!stop_.load())
     {
+        beat_.beat();
         std::uint64_t const nowIndex = grainIndexNow(config_.target.rate);
         if (nowIndex < index)
         {
@@ -2462,6 +2640,12 @@ void EgressPipeline::run()
         }
         if (nowIndex > index + 4)
         {
+            if (audioReader.isOpen())
+            {
+                // The audio of the skipped grains is never read.
+                audioMissingSamples += static_cast<std::uint64_t>(sampleIndexAtGrain(static_cast<std::int64_t>(nowIndex), config_.target.rate.num, config_.target.rate.den) -
+                                                                  sampleIndexAtGrain(static_cast<std::int64_t>(index), config_.target.rate.num, config_.target.rate.den));
+            }
             index = nowIndex;
         }
         // The PTS follow the output grain's time, so grains skipped by a loop that fell behind leave
@@ -2963,6 +3147,7 @@ void EgressPipeline::run()
             {
                 // Silence for samples the open flow did not have by then (missing, late).
                 audioSilentGrains += audioReader.isOpen() ? 1 : 0;
+                audioMissingSamples += audioReader.isOpen() ? static_cast<std::uint64_t>(sampleCount) : 0;
                 interleaved.assign(static_cast<std::size_t>(sampleCount * std::max(1, audioReader.channels())), 0.f);
             }
             int const srcChannels = std::max(1, audioReader.channels());
@@ -3049,6 +3234,7 @@ void EgressPipeline::run()
         status.repeatedFrames = repeatedFrames;
         status.slateFrames = slateFrames;
         status.audioSilentGrains = audioSilentGrains;
+        status.audioMissingSamples = audioMissingSamples;
         status.encodeFps = frames / std::max(0.001, std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
         status.encodeLatencyCount = status_.encodeLatencyCount;
         status.encodeLatencySum = status_.encodeLatencySum;
@@ -3072,6 +3258,7 @@ void EgressPipeline::run()
             }
         }
     }
+    beat_.end();
     closeMux();
     connector.join();
 }
