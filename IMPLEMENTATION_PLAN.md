@@ -31,7 +31,8 @@ FFmpeg configure line used by `docker/Dockerfile`:
   --extra-ldflags="-L/usr/local/cuda/lib64 -L/usr/local/lib"
 ```
 
-An image built that way is GPL-2.0-or-later because of libx264 and libx265.
+A program linked with that FFmpeg is under GPL-3.0-or-later: `--enable-gpl` for
+libx264 and libx265, and `--enable-version3`.
 CI on GitHub uses the distro FFmpeg 6.1 and libsrt 1.5.3 (GnuTLS) packages so
 the job does not rebuild FFmpeg. The calls we make (`swr_alloc_set_opts2`,
 the `AVChannelLayout` API, `AV_CODEC_ID_V210`, MPEG-TS `pcr_period`) exist on
@@ -81,7 +82,7 @@ both.
 5. **CUDA filters** (`bwdif_cuda`, `yadif_cuda`, `scale_cuda`) are compiled with
    Clang's NVPTX backend (`--enable-cuda-llvm`, `--cuda-gpu-arch=sm_75`).
    FFmpeg 7.1 marks `--enable-cuda-nvcc` nonfree, so that switch is not used:
-   the image stays GPL-2.0-or-later from libx264 and libx265. sm_75 covers
+   the image stays free to pass on, under GPL-3.0-or-later. sm_75 covers
    Turing and later, including the A4000 and L4. The filters dlopen `libcuda`;
    `libcudart` is not linked, so the process starts with no GPU. `libcuda`,
    `libnvidia-encode` and `libnvcuvid` come from the NVIDIA Container Toolkit

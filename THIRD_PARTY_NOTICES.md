@@ -1,11 +1,13 @@
 # Third-party notices
 
-The sources of mxl-srt-gateway are MIT, as in `LICENSE`.
+The sources of mxl-srt-gateway are **MIT**, as in `LICENSE`, and stay MIT.
 
-The container image produced by `docker/Dockerfile` is **GPL-2.0-or-later**.
-It is linked with libx264 (GPL) and libx265 (GPL). Shipping that image is a
-distribution of those libraries under the GPL. The MIT sources do not become
-GPL merely by sitting next to the Dockerfile; the binary in the image does.
+The program in the container image of `docker/Dockerfile` is under
+**GPL-3.0-or-later**: it is linked with FFmpeg, which is built there with
+`--enable-gpl` (for libx264 and libx265, both GPL-2.0-or-later) and
+`--enable-version3`. Who passes the image on distributes GPL software. The MIT
+sources do not become GPL by that; only the linked program does. The other parts of
+the image have their own licences.
 
 Everything the image ships, with version, licence and source, is in
 `THIRD_PARTY_LICENSES.md`. `docker/licenses.sh` writes that list while the image is

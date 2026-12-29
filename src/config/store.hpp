@@ -20,11 +20,11 @@ public:
     void replaceGlobals(std::map<std::string, std::string> const& values);
     void importJson(std::string const& text);
     void importEnv(std::string const& text);
+    // The changes above save too. Throws when the file cannot be written; the change stays in memory.
     void save() const;
 
 private:
-    void persistUnlocked() const;
-
+    mutable std::mutex fileMutex_; // taken before mutex_
     mutable std::mutex mutex_;
     LoadedConfig loaded_;
 };

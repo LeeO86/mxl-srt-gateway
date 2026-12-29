@@ -360,6 +360,17 @@ void NmosNode::start()
                             return;
                         }
                         auto& leg = params.at(0);
+                        // A sender has one domain and one flow: null means these, like "auto" (BCP-007-03).
+                        if (resource.type == nmos::types::sender)
+                        {
+                            for (auto const* key : {U("mxl_domain_id"), U("mxl_flow_id")})
+                            {
+                                if (leg.at(key).is_null())
+                                {
+                                    leg[key] = web::json::value::string(U("auto"));
+                                }
+                            }
+                        }
                         nmos::details::resolve_auto(leg, U("mxl_domain_id"), [this] { return web::json::value::string(us(impl_->config.mxlOutputDomainId)); });
                         // A sender's flow is the one the IS-04 sender names.
                         nmos::details::resolve_auto(leg, U("mxl_flow_id"),

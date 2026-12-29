@@ -88,7 +88,7 @@ SCTE-35, subtitles/teletext, HDR, ST 2110, RTMP/RIST/WebRTC, recording.
   the driver to compile them), libx264, libx265 (optional), libsoxr (unused since 1.3.1: the
   ingest resamples with libswresample's own engine, see 5.4). Record the
   configure line in `IMPLEMENTATION_PLAN.md`. Licensing: an image containing
-  libx264/libx265 is GPL; document that in the README and `THIRD_PARTY_NOTICES.md`.
+  libx264/libx265 is GPL (3.0 or later with FFmpeg's `--enable-version3`); document that in the README and `THIRD_PARTY_NOTICES.md`.
 - CUDA runtime linked statically, as in mxl-multiviewer; the image MUST start on a
   host without a GPU and fall back to CPU.
 - Web UI: Vue 3 SPA embedded in the binary, no CDN.
@@ -117,6 +117,7 @@ Repository layout as the siblings (`.github/workflows`, `cmake`, `deploy`,
   writer (the flow goes from the disk) and keeps the SRT input, the resource and the flow
   id; `true` opens a writer for the same id, first grain within 1 s. An activation without
   `master_enable` changes nothing. Staged, active and the IS-04 subscription agree.
+  `"auto"` and `null` ids in a PATCH are the sender's own domain and flow.
   `STATE_DIR/senders.json` keeps the senders that are off (`{"off":{"<channel>":["video",
   "audio 1"]}}`). A stopped channel refuses `true` with 400 and keeps `false` for its next
   start; the staged `master_enable` is what the controller wants, `active` what is written.
@@ -356,6 +357,10 @@ corporate firewall. Therefore:
 - Optional allow-list of peer IP ranges per channel.
 - Connection attempts are rate-limited per peer; repeated failures are counted
   (metric) and logged.
+- A passphrase has 10 to 80 bytes, because SRT ignores another one. A new one of a wrong length is
+  refused (400); one of an older configuration gives a warning. On an `internet` link
+  (main or enabled backup) the whole channel does not start (state `error`), without stopping the
+  others; a change that would cause this is refused (400).
 - Passphrases are stored only in the config file (or a Kubernetes Secret), never
   returned by the API, and masked in logs.
 - Recommendation documented in the README: prefer **caller** mode towards a
@@ -463,6 +468,8 @@ corporate firewall. Therefore:
   parameters, the MXL domains and flows on the host (egress source picker).
 - **Status:** health, versions, process, per-channel counters.
 - **Settings:** effective configuration with origins, import/export, `KEY=value` export.
+  The JSON export has the NMOS state in `connections` (`receivers`, `senders_off`); an
+  import sets it only with `?connections=1`. The saved configuration file does not have it.
 - REST under `/api/v1/…` (channels CRUD, status, statistics, config, info,
   domains), WebSocket `/api/v1/events`; `/livez`, `/readyz`, `/statusz`,
   `/metrics` on `WEB_PORT`. `/livez` is 503 when the ingest or egress loop of a channel
@@ -650,7 +657,8 @@ Grafana dashboard in `deploy/grafana/`.
      writer's video grains 20 % are skipped, invalid or 120 ms late; the egress
      sends no slate, keeps its rate, and every AV mark (3 white frames and a
      tone) reaches the ingest behind SRT whole.
-  11. Senders off and on by IS-05 (`tests/integration/sender_switch.sh`), wrong
+  11. Senders off and on by IS-05 (`tests/integration/sender_switch.sh`), the
+     connections in export and import (`connections.sh`), wrong
      settings (`start_errors.sh`) and a media thread that hangs (`liveness.sh`).
 - NMOS conformance: AMWA IS-04-01, IS-05-01, IS-05-02, BCP-007-03-01 (script or CI).
 - Hardware (documented): NVDEC/NVENC on A4000 and L4; number of concurrent

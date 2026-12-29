@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # /livez: 200 without any SRT peer, input or registry; 503 with the thread's name when a media thread
 # has not moved for 10 s; 200 again when it moves. The egress thread is held for real: it looks for
-# its source's domain, and one domain_def.json is a FIFO that nobody writes.
+# its source's domain, and one domain_def.json is a FIFO that nobody writes. A config save that hangs
+# on its volume for longer than that does not count: no media thread waits for it.
 # Usage: tests/integration/liveness.sh [gateway]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -47,6 +48,23 @@ for _ in $(seq 1 13); do
   sleep 1
 done
 echo "200 without peers and inputs ok"
+
+# tx1 looks for a source that is missing, and the save of rx1 hangs: its temporary file is a FIFO.
+curl -fsS -X POST "$WEB/api/v1/channels/tx1/route" -d '{"video_domain":"5a5a5a5a-0000-4000-8000-000000000002","video_flow":"5a5a5a5a-0000-4000-8000-0000000000ab"}' >/dev/null
+mkfifo "$WORK/config.json.tmp"
+curl -s -X PUT "$WEB/api/v1/channels/rx1" -d '{"label":"Saved"}' > "$WORK/save.txt" &
+SAVE=$!
+for _ in $(seq 1 13); do
+  sleep 1
+  case "$(livez)" in *" 200") ;; *) echo "/livez is not 200 while a save hangs: $(livez)" >&2; exit 1 ;; esac
+done
+kill -0 "$SAVE" || { echo "the save did not hang: $(cat "$WORK/save.txt")" >&2; exit 1; }
+timeout 5 cat "$WORK/config.json.tmp" > /dev/null
+wait "$SAVE"
+grep -q "cannot write" "$WORK/save.txt" || { echo "the failed save was not reported: $(cat "$WORK/save.txt")" >&2; exit 1; }
+curl -fsS -X PUT "$WEB/api/v1/channels/rx1" -d '{"latency_ms":120}' > /dev/null
+grep -q '"label":"Saved"' "$WORK/config.json"
+echo "200 while a config save hangs ok"
 
 mkfifo "$WORK/mxl/src/domain_def.json"
 curl -fsS -X POST "$WEB/api/v1/channels/tx1/route" -d '{"video_domain":"5a5a5a5a-0000-4000-8000-000000000001","video_flow":"5a5a5a5a-0000-4000-8000-0000000000aa"}' >/dev/null

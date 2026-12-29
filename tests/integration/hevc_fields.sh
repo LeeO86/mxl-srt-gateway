@@ -30,14 +30,17 @@ if ! ffmpeg -hide_banner -encoders 2>/dev/null | grep -c libx265 > /dev/null; th
   echo "SKIP: ffmpeg has no libx265"
   exit 0
 fi
-# send <port>: 90 s live (stopped at the end); source frame n (field n) has the bar at x = 16 n.
+# 90 s live (stopped at the end); source frame n (field n) has the bar at x = 16 n. Encoded once for
+# both channels: two live encodes next to two decodes are too much for the 4 CPUs of a CI runner,
+# and a source that stutters costs drops.
 send() {
   ffmpeg -hide_banner -loglevel error -nostdin -re \
     -f lavfi -i "color=c=0x1c1c1c:s=1920x1080:r=50[bg];color=c=0xd6d6d6:s=64x1080:r=50[bar];[bg][bar]overlay=x='mod(n*16,1856)':y=0" \
     -f lavfi -i "sine=frequency=1000:sample_rate=48000" -t 90 \
     -vf "format=yuv420p,tinterlace=mode=interleave_top,setfield=tff,separatefields" \
     -c:v libx265 -preset ultrafast -x265-params "interlace=tff:keyint=50:log-level=error" -c:a aac \
-    -f mpegts "srt://127.0.0.1:$1?mode=caller&latency=120"
+    -map 0:v -map 1:a -f tee \
+    "[f=mpegts]srt://127.0.0.1:$SRTP?mode=caller&latency=120|[f=mpegts]srt://127.0.0.1:$((SRTP + 1))?mode=caller&latency=120"
 }
 
 cat > "$WORK/config.json" <<EOF
@@ -69,10 +72,8 @@ for _ in $(seq 1 20); do
   sleep 0.5
 done
 
-for port in "$SRTP" "$((SRTP + 1))"; do
-  send "$port" &
-  SRC="$SRC $!"
-done
+send &
+SRC=$!
 # Both running (the first connection is probed and restarted), 10 s to settle (the adapter and
 # the PTS mapping start up with a few drops, in every format), a 6 s window, then grains.
 for _ in $(seq 1 40); do
@@ -86,9 +87,11 @@ done
 sleep 10
 $CURL -fsS "http://127.0.0.1:$WEB/api/v1/channels/fields-i25/status" > "$WORK/i25-a.json"
 $CURL -fsS "http://127.0.0.1:$WEB/api/v1/channels/fields-p50/status" > "$WORK/p50-a.json"
-# decode_fps is the count of the current second so far: sampled each second, the median counts.
-for _ in $(seq 1 6); do
-  sleep 1
+# decode_fps is the count of the current second so far, so it is wrong early in a second. Sampled
+# once a second it is always read at the same point; so sample at all points, the median counts.
+END=$((SECONDS + 6))
+while [ "$SECONDS" -lt "$END" ]; do
+  sleep 0.1
   for ch in i25 p50; do
     $CURL -fsS "http://127.0.0.1:$WEB/api/v1/channels/fields-$ch/status" >> "$WORK/$ch-fps.json"
     echo >> "$WORK/$ch-fps.json"

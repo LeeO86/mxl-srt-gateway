@@ -109,7 +109,7 @@ jobs:
             org.opencontainers.image.description=SRT contribution gateway for MXL
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.licenses=GPL-2.0-or-later
+            org.opencontainers.image.licenses=GPL-3.0-or-later
             io.dmf.mxl.revision=218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
 
       - id: build
@@ -156,6 +156,10 @@ jobs:
             echo "${IMAGE}:${version}"
             echo "${IMAGE}@${DIGEST}"
             echo '```'
+            echo
+            echo "MXL commit: \`$(sed -n 's/^ARG MXL_REF=//p' docker/Dockerfile | head -n 1)\`"
+            echo
+            echo "Tested before the image was built: all unit tests and all tests in \`tests/integration/\`, on CPU codecs, without a GPU ([run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID))."
           } >> notes.md
           echo "${IMAGE}@${DIGEST}" > image-digest.txt
 

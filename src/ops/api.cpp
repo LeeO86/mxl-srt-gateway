@@ -57,6 +57,16 @@ void Api::setIndex(std::string html)
     }
 }
 
+namespace
+{
+// ?key=1 or ?key=true, as a whole parameter.
+bool queryFlag(std::string const& query, std::string const& key)
+{
+    auto const all = "&" + query + "&";
+    return all.find("&" + key + "=1&") != std::string::npos || all.find("&" + key + "=true&") != std::string::npos;
+}
+} // namespace
+
 HttpResponse Api::handle(HttpRequest const& request) const
 {
     try
@@ -153,15 +163,26 @@ HttpResponse Api::handle(HttpRequest const& request) const
             }
             if (path.size() == 4 && path[2] == "config" && path[3] == "export" && request.method == "GET")
             {
-                bool const secrets = request.query.find("secrets=1") != std::string::npos || request.query.find("secrets=true") != std::string::npos;
+                bool const secrets = queryFlag(request.query, "secrets");
                 if (request.query.find("format=env") != std::string::npos)
                 {
                     return text(200, configToEnv(store_.config()), "text/plain; charset=utf-8");
                 }
-                return text(200, configToJson(store_.snapshot(), secrets));
+                // Only here: the saved configuration file does not have them.
+                std::string error;
+                auto document = json::parse(configToJson(store_.snapshot(), secrets), &error);
+                document.get<picojson::object>()["connections"] = channels_.connections();
+                return text(200, document.serialize());
             }
             if (path.size() == 4 && path[2] == "config" && path[3] == "import" && request.method == "POST")
             {
+                bool const connections = queryFlag(request.query, "connections");
+                std::string error;
+                auto const document = connections ? json::parse(request.body, &error) : picojson::value();
+                if (auto const wrong = connections ? ChannelManager::checkConnections(document) : ""; !wrong.empty())
+                {
+                    return text(400, "{\"error\":\"" + log::jsonEscape(wrong) + "\"}");
+                }
                 if (!request.body.empty() && request.body.front() != '{' && request.body.front() != '[')
                 {
                     store_.importEnv(request.body);
@@ -169,6 +190,10 @@ HttpResponse Api::handle(HttpRequest const& request) const
                 else
                 {
                     store_.importJson(request.body);
+                }
+                if (connections)
+                {
+                    channels_.setConnections(document);
                 }
                 return text(200, configToJson(store_.snapshot(), false));
             }
@@ -240,7 +265,7 @@ HttpResponse Api::handle(HttpRequest const& request) const
                 if (path.size() == 5 && path[4] == "peer-url" && request.method == "GET")
                 {
                     // Like the config export: the passphrase only on an explicit ?secrets=1.
-                    bool const secrets = request.query.find("secrets=1") != std::string::npos || request.query.find("secrets=true") != std::string::npos;
+                    bool const secrets = queryFlag(request.query, "secrets");
                     auto const config = store_.config();
                     for (auto const& channel : config.channels)
                     {

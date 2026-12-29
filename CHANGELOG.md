@@ -12,17 +12,29 @@ A controller can now switch a sender off and on, wrong settings end the start in
 - **The history must be a whole number above 0**, in the environment and in the configuration file. These started before and end with exit 78 now: `1000.5` and `1000ms` (counted as `1000`), `0` and negative values. Spaces around the number and a leading `+` are still accepted.
 - **An output directory with another domain id ends with exit 78** when `MXL_OUTPUT_DOMAIN_ID` was set (75 before). Nothing is written there, as before. Without the setting it stays 75.
 - **`/livez` answers 503 when a media thread has not moved for 10 s**, and names it in the body and in the log (`media_thread_stalled`). With a liveness probe, Kubernetes then restarts the pod. A missing input, SRT peer or registry never causes it.
+- **An SRT passphrase must have 10 to 80 bytes** (an umlaut counts as two). SRT ignores another one, so such a link was never encrypted and a peer without a passphrase was accepted.
+  - **A channel with `exposure=internet` and such a passphrase does not start any more.** Its state is `error` with the reason, also in the log (`channel_not_started`). The other channels run. A wrong passphrase on an enabled backup with `exposure=internet` stops the whole channel, also its main link; a wrong one on an internal link stops nothing. Set a longer passphrase at both ends before the update.
+  - Other channels that have one keep running, with the warning "not encrypted" in the log (`srt_passphrase_length`), the UI and the status (`passphrase_length_wrong`). They can still be edited, but not switched to `exposure=internet` with it (400).
+  - A new or changed passphrase of a wrong length gets 400. An import with one, for example of an old backup into a new gateway, is refused as a whole and names the channels.
 - **No more image tags `X.Y` and `X`.** Use the full version or the digest. The existing ones stay where they are.
+- **The licence texts are corrected.** The image label, README and `THIRD_PARTY_NOTICES.md` say GPL-3.0-or-later for the program in the image, because FFmpeg is built with `--enable-gpl` and `--enable-version3`; they said GPL-2.0-or-later. The build is the same as before, and the gateway's own source code stays MIT.
 
 ### New
 
+- **The configuration export has the NMOS connections** (`connections`: the MXL source of each egress and the senders that are off). An import ignores them unless it is asked with `?connections=1` or the checkbox in the UI; then it sets them like the document.
+- The GitHub release names the MXL commit and what was tested.
 - Metrics `mxl_srt_gateway_sender_enabled{channel,sender}` and `mxl_srt_gateway_input_missing_samples_total{input}` (audio samples an egress did not get in time from its open flow). Existing metrics are unchanged.
 - The log says who switched a sender: `sender_enabled` and `sender_disabled` with channel, sender and the address of the client.
 - The channel status has `senders` (name, id, enabled) and `label_duplicate`. The UI shows a sender that is off as "off by NMOS".
 - Two channels with the same label give a warning in the log (`channel_label_duplicate`) and in the UI. They are still accepted.
 - `THIRD_PARTY_LICENSES.md` lists everything the image ships, and the image has the licence texts in `/usr/share/doc/`.
 - A release image is built only after all unit and integration tests of its commit have passed.
-- Tests `sender_switch.sh`, `start_errors.sh` and `liveness.sh` in `tests/integration/`.
+- Tests `sender_switch.sh`, `connections.sh`, `start_errors.sh`, `passphrase.sh` and `liveness.sh` in `tests/integration/`.
+
+### Fixed
+
+- A configuration save that hangs on its volume no longer holds up the media threads, so `/livez` stays 200 and the pod is not restarted.
+- An IS-05 PATCH with `null` for `mxl_domain_id` or `mxl_flow_id` on a sender now means its own domain and flow, like `auto` (BCP-007-03). Before, `/active` showed `null`.
 
 ## 1.6.0 (2026-12-28)
 

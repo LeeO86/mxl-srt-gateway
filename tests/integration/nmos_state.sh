@@ -91,11 +91,12 @@ try:
     domain = active("senders", sender["id"])["transport_params"][0]["mxl_domain_id"]
     assert sender["subscription"]["active"] is True and active("senders", sender["id"])["master_enable"] is True, sender
 
-    # "auto" is the sender's own flow.
-    activate("senders", sender["id"], {"master_enable": True, "transport_params": [{"mxl_domain_id": "auto", "mxl_flow_id": "auto"}]})
-    params = active("senders", sender["id"])["transport_params"][0]
-    assert params["mxl_flow_id"] == flow("rx1"), params
-    print("sender activated with auto ok")
+    # null and "auto" are the sender's own domain and flow.
+    for value, enable in ((None, False), (None, True), ("auto", False), ("auto", True)):
+        activate("senders", sender["id"], {"master_enable": enable, "transport_params": [{"mxl_domain_id": value, "mxl_flow_id": value}]})
+        now = active("senders", sender["id"])
+        assert now["master_enable"] is enable and now["transport_params"] == [{"mxl_domain_id": domain, "mxl_flow_id": flow("rx1")}], (value, enable, now)
+    print("sender activated with null and auto ok")
 
     # Another target format is another flow.
     old = flow("rx1")

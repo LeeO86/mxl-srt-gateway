@@ -49,6 +49,9 @@ export async function probe(path) {
   }
 }
 
+/** The length as SRT counts it: an umlaut has two bytes. */
+export const byteLength = (text) => new TextEncoder().encode(text).length;
+
 /** The first 8 characters of an id; the whole id goes into a title. */
 export const shortId = (id) => (id ? String(id).slice(0, 8) : "–");
 
@@ -98,6 +101,7 @@ export function channelNotes(channel, status) {
   const off = (status?.senders || []).filter((s) => !s.enabled).map((s) => s.name);
   if (channel?.enabled && off.length) notes.push(`Off by NMOS, not written to MXL: ${off.join(", ")}`);
   if (status?.label_duplicate) notes.push("Another channel has the same label");
+  if (status?.passphrase_length_wrong && status.state !== "error") notes.push("Not encrypted: SRT ignores the passphrase, it needs 10 to 80 bytes");
   return notes;
 }
 

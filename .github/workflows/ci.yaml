@@ -126,8 +126,14 @@ jobs:
       - name: NMOS switches senders off and on
         run: tests/integration/sender_switch.sh ./build/mxl-srt-gateway
 
+      - name: Connections in the export and import
+        run: tests/integration/connections.sh ./build/mxl-srt-gateway
+
       - name: Wrong settings end the start
         run: tests/integration/start_errors.sh ./build/mxl-srt-gateway
+
+      - name: SRT passphrases of a wrong length
+        run: tests/integration/passphrase.sh ./build/mxl-srt-gateway
 
       - name: Liveness and a stalled media thread
         run: tests/integration/liveness.sh ./build/mxl-srt-gateway

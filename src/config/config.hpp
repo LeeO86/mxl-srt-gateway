@@ -5,6 +5,7 @@
 #include "srt/access.hpp"
 
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -180,6 +181,15 @@ std::vector<std::string> globalKeys();
 void validateConfig(Config const& config);
 // The labels more than one channel has, with those channels' ids.
 std::map<std::string, std::vector<std::string>> duplicateLabels(Config const& config);
+// The channels with a passphrase that SRT does not take (it needs 10 to 80 bytes).
+std::set<std::string> badPassphrases(Config const& config);
+// Why the channel must not start: its main link or enabled backup has internet exposure and such a
+// passphrase. Empty when it may.
+std::string startRefusal(ChannelConfig const& channel);
+// Throws with the names of the channels in `next` that have such a passphrase and did not have the
+// same one in `current`: a value of an older configuration stays, a new one is refused. Also when
+// the change would make an old one stop its channel.
+void refuseNewBadPassphrases(Config const& next, Config const& current);
 std::string assignListenerPort(Config const& config, ChannelConfig const& channel);
 
 AccessPolicy policyFor(SrtEndpointConfig const& endpoint);

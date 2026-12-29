@@ -27,6 +27,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <map>
 #include <set>
 #include <sstream>
@@ -38,6 +39,7 @@
 #include <netinet/in.h>
 #include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 using namespace srtgw;
@@ -84,6 +86,135 @@ TEST_CASE("an alias in the environment beats the file")
     CHECK(loaded.config.hostAddress == "10.2.2.2");
     CHECK(loaded.config.historyDurationNs == 200000000LL);
     CHECK(loadFromSources(file, "", {}).config.hostAddress == "10.1.1.1");
+}
+
+TEST_CASE("a passphrase that SRT does not take is found")
+{
+    auto const channels = [](std::size_t length) {
+        return loadFromSources({}, R"([{"id":"a","srt":{"local_port":9001,"passphrase":")" + std::string(length, 'x') + R"("}}])", {{"NMOS_HOST_ADDRESS", "10.1.2.3"}}).config;
+    };
+    for (std::size_t const length : {1, 8, 9, 81})
+    {
+        CHECK_MESSAGE(badPassphrases(channels(length)) == std::set<std::string>{"a"}, length);
+    }
+    for (std::size_t const length : {0, 10, 80})
+    {
+        CHECK_MESSAGE(badPassphrases(channels(length)).empty(), length);
+    }
+    // Bytes count: 5 umlauts are 10.
+    auto umlauts = channels(10);
+    umlauts.channels[0].srt.passphrase = "\u00fc\u00fc\u00fc\u00fc\u00fc";
+    CHECK(badPassphrases(umlauts).empty());
+    auto config = channels(10);
+    config.channels[0].backup.endpoint.passphrase = "12345678";
+    CHECK(badPassphrases(config).empty());
+    config.channels[0].backup.enabled = true;
+    CHECK(badPassphrases(config).size() == 1);
+}
+
+TEST_CASE("a new passphrase of a wrong length is refused, an old one stays")
+{
+    // As from an older configuration file.
+    ConfigStore store(loadFromSources({}, R"([
+        {"id":"old","label":"Old","srt":{"local_port":9001,"passphrase":"old-shrt"}},
+        {"id":"net","label":"Net","srt":{"local_port":9002,"passphrase":"net-shrt","exposure":"internet","accepted_streamids":["a"]}},
+        {"id":"good","label":"Good","srt":{"local_port":9003,"passphrase":"long-enough-1"}}])", {{"NMOS_HOST_ADDRESS", "10.1.2.3"}}));
+    auto const refusal = [](auto&& change) {
+        try
+        {
+            change();
+        }
+        catch (ConfigError const& error)
+        {
+            return std::string(error.what());
+        }
+        return std::string{};
+    };
+    auto const old = store.config().channels;
+    CHECK(startRefusal(old[0]).empty());
+    CHECK(startRefusal(old[1]).find("10 to 80 bytes") != std::string::npos);
+    CHECK(startRefusal(old[2]).empty());
+
+    // Saved for another reason, with and without the value.
+    store.upsertChannel(R"({"id":"old","label":"Renamed"})");
+    store.upsertChannel(R"({"id":"old","srt":{"passphrase":"old-shrt","latency_ms":300}})");
+    CHECK(store.config().channels[0].label == "Renamed");
+
+    auto const changed = refusal([&] { store.upsertChannel(R"({"id":"good","srt":{"passphrase":"new-shrt"}})"); });
+    CHECK(changed.find("good (Good)") != std::string::npos);
+    CHECK(changed.find("new-shrt") == std::string::npos);
+    CHECK(store.config().channels[2].srt.passphrase == "long-enough-1");
+    CHECK(!refusal([&] { store.upsertChannel(R"({"id":"old","srt":{"passphrase":"other-sh"}})"); }).empty());
+    CHECK(!refusal([&] { store.upsertChannel(R"({"id":"new","srt":{"passphrase":"new-shrt"}})"); }).empty());
+    CHECK(!refusal([&] { store.upsertChannel(R"({"id":"good","backup":{"endpoint":{"mode":"caller","passphrase":"new-shrt"}}})"); }).empty());
+    CHECK(store.config().channels.size() == 3);
+
+    // Its own backup, with and without the passphrases, and the same one in an empty gateway.
+    auto const backup = configToJson(store.snapshot(), true);
+    CHECK(refusal([&] { store.importJson(backup); }) == "");
+    CHECK(refusal([&] { store.importJson(configToJson(store.snapshot(), false)); }) == "");
+    ConfigStore fresh(loadFromSources({}, "[]", {{"NMOS_HOST_ADDRESS", "10.1.2.3"}}));
+    auto const import = refusal([&] { fresh.importJson(backup); });
+    CHECK(import.find("old (Renamed), net (Net)") != std::string::npos);
+    CHECK(import.find("good") == std::string::npos);
+    CHECK(import.find("shrt") == std::string::npos);
+    CHECK(fresh.config().channels.empty());
+
+    // Repaired.
+    store.upsertChannel(R"({"id":"net","srt":{"passphrase":"long-enough-2"}})");
+    CHECK(startRefusal(store.config().channels[1]).empty());
+}
+
+TEST_CASE("only a wrong passphrase on an internet link stops the channel")
+{
+    auto const channel = [](std::string const& mainExposure, std::string const& mainPass, std::string const& backupExposure, std::string const& backupPass) {
+        ChannelConfig c;
+        c.id = "a";
+        c.srt.localPort = 9001;
+        c.srt.acceptedStreamIds = {"a"};
+        c.srt.exposure = mainExposure;
+        c.srt.passphrase = mainPass;
+        c.backup.enabled = true;
+        c.backup.endpoint.mode = "caller";
+        c.backup.endpoint.remoteHost = "10.1.2.4";
+        c.backup.endpoint.remotePort = 9100;
+        c.backup.endpoint.exposure = backupExposure;
+        c.backup.endpoint.passphrase = backupPass;
+        return c;
+    };
+    std::string const good = "long-enough-1";
+    std::string const bad = "old-shrt";
+    CHECK(startRefusal(channel("internet", good, "internal", bad)).empty());
+    CHECK(startRefusal(channel("internal", bad, "internet", good)).empty());
+    CHECK(startRefusal(channel("internal", bad, "internal", bad)).empty());
+    CHECK(!startRefusal(channel("internet", bad, "internal", good)).empty());
+    CHECK(!startRefusal(channel("internal", good, "internet", bad)).empty());
+    auto off = channel("internal", good, "internet", bad);
+    off.backup.enabled = false;
+    CHECK(startRefusal(off).empty());
+
+    // A change that would stop a channel with an old value is refused; one that is stopped can be edited.
+    auto const refused = [](ChannelConfig const& before, ChannelConfig const& after) {
+        Config current;
+        Config next;
+        current.channels = {before};
+        next.channels = {after};
+        try
+        {
+            refuseNewBadPassphrases(next, current);
+        }
+        catch (ConfigError const&)
+        {
+            return true;
+        }
+        return false;
+    };
+    CHECK(refused(channel("internal", bad, "internal", good), channel("internet", bad, "internal", good)));
+    CHECK(refused(channel("internal", good, "internal", bad), channel("internal", good, "internet", bad)));
+    CHECK(refused(off, channel("internal", good, "internet", bad)));
+    CHECK(!refused(channel("internal", good, "internal", bad), channel("internet", good, "internal", bad)));
+    CHECK(!refused(channel("internet", bad, "internal", good), channel("internet", bad, "internal", good)));
+    CHECK(!refused(channel("internet", bad, "internal", good), channel("internal", bad, "internal", good)));
 }
 
 TEST_CASE("the exports have every setting")
@@ -490,6 +621,67 @@ TEST_CASE("an export without secrets can be imported again with an internet chan
     // An instance without that channel has no passphrase to keep.
     ConfigStore fresh(loadFromSources({}, "[]", env));
     CHECK_THROWS_AS(fresh.importJson(document), ConfigError);
+}
+
+TEST_CASE("a save that hangs on the volume does not hold the config")
+{
+    auto const dir = std::filesystem::temp_directory_path() / ("srtgw-save-" + std::to_string(::getpid()));
+    std::filesystem::create_directories(dir);
+    auto const file = (dir / "config.json").string();
+    auto loaded = loadFromSources({}, "[]", {{"NMOS_HOST_ADDRESS", "10.1.2.3"}});
+    loaded.config.configFile = file;
+    ConfigStore store(loaded);
+    auto const onDisk = [&] {
+        std::map<std::string, std::string> globals;
+        std::string channels;
+        readConfigFile(file, &globals, &channels);
+        std::set<std::string> ids;
+        for (auto const& channel : loadFromSources({}, channels, {{"NMOS_HOST_ADDRESS", "10.1.2.3"}}).config.channels)
+        {
+            ids.insert(channel.id);
+        }
+        return ids;
+    };
+
+    // The open of a FIFO waits for a reader; then its fsync fails, so this save must say so.
+    REQUIRE(::mkfifo((file + ".tmp").c_str(), 0600) == 0);
+    auto first = std::async(std::launch::async, [&] {
+        try
+        {
+            store.upsertChannel(R"({"id":"a"})");
+        }
+        catch (ConfigError const& error)
+        {
+            return std::string(error.what());
+        }
+        return std::string{};
+    });
+    CHECK(first.wait_for(std::chrono::milliseconds(300)) == std::future_status::timeout);
+    auto read = std::async(std::launch::async, [&] { return store.config().channels.size(); });
+    CHECK(read.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    auto second = std::async(std::launch::async, [&] { store.upsertChannel(R"({"id":"b"})"); });
+    CHECK(second.wait_for(std::chrono::milliseconds(300)) == std::future_status::timeout);
+    int const reader = ::open((file + ".tmp").c_str(), O_RDONLY | O_CLOEXEC);
+    CHECK(first.get().find("cannot write") != std::string::npos);
+    CHECK(read.get() == 1);
+    CHECK_NOTHROW(second.get());
+    ::close(reader);
+    CHECK(onDisk() == std::set<std::string>{"a", "b"});
+
+    // Saves that overlap: the file has all of them at the end.
+    std::vector<std::thread> threads;
+    std::set<std::string> all = {"a", "b"};
+    for (int i = 0; i < 8; ++i)
+    {
+        all.insert("t" + std::to_string(i));
+        threads.emplace_back([&store, i] { store.upsertChannel(R"({"id":"t)" + std::to_string(i) + R"("})"); });
+    }
+    for (auto& thread : threads)
+    {
+        thread.join();
+    }
+    CHECK(onDisk() == all);
+    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("a null in an imported document counts as missing")

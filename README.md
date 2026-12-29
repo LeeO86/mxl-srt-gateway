@@ -15,8 +15,9 @@ One process serves many channels. A failing channel does not stop the others.
 The MXL side is a normal NMOS node (IS-04 / IS-05, BCP-007-03). The SRT side is
 configured in the UI, the REST API or `SRTGW_CONFIG_FILE`.
 
-The container image links libx264 and libx265, so the image is
-**GPL-2.0-or-later**. The gateway sources in this repository stay MIT. See
+The gateway's own source code is **MIT** (`LICENSE`). The container image ships it
+linked with an FFmpeg that is built with GPL parts (libx264, libx265) and with
+`--enable-version3`, so the program in the image is under **GPL-3.0-or-later**. See
 `THIRD_PARTY_NOTICES.md`, and `THIRD_PARTY_LICENSES.md` for everything the image
 ships (its own list and the licence texts are in `/usr/share/doc/` of the image).
 
@@ -53,7 +54,9 @@ tests/integration/hevc_fields.sh ./build/mxl-srt-gateway
 tests/integration/nmos_state.sh ./build/mxl-srt-gateway
 tests/integration/readiness.sh ./build/mxl-srt-gateway
 tests/integration/sender_switch.sh ./build/mxl-srt-gateway
+tests/integration/connections.sh ./build/mxl-srt-gateway
 tests/integration/start_errors.sh ./build/mxl-srt-gateway
+tests/integration/passphrase.sh ./build/mxl-srt-gateway
 tests/integration/liveness.sh ./build/mxl-srt-gateway
 tests/integration/ui_slow_client.sh ./build/mxl-srt-gateway
 ```
@@ -88,6 +91,13 @@ State the process writes (the config file when `SRTGW_CONFIG_FILE` points
 there, `routes.json` for the IS-05 connections of the receivers and `senders.json`
 for the senders that NMOS switched off) lives under `STATE_DIR`
 (default `/config`). Mount that directory if it must survive a restart.
+SRT takes a passphrase of 10 to 80 bytes (an umlaut counts as two) and ignores another one: that link is **not
+encrypted**. The UI, the API and an import refuse a new passphrase of another length (400; an import names
+the channels and changes nothing). One that is already in the configuration keeps working as before, with
+a warning in the log (`srt_passphrase_length`) and the UI, and the channel can still be edited. Only a channel
+whose main link or enabled backup has `exposure=internet` and such a passphrase does not start, with both
+links: its state is `error` with the reason (log `channel_not_started`); the other channels run. A change
+that would stop a channel this way, like the switch to `exposure=internet`, gets 400.
 Passphrases are stored in the config file in plain text, because that file is
 the secret; they are never logged and are omitted from the API unless
 `GET /api/v1/config/export?secrets=1` or `GET /api/v1/channels/:id/peer-url?secrets=1`.
@@ -116,7 +126,7 @@ the secret; they are never logged and are omitted from the API unless
 | `NMOS_HOST_ADDRESS` | first non-loopback IPv4, looked up at every start | address announced on the node, in IS-05, and in the UI request line. Must be an IPv4 literal, not `0.0.0.0`, `127.0.0.1` or a hostname. `SRTGW_PUBLIC_IP` is the same setting |
 | `SRT_PEER_URL_HOST` | empty | host name or IP in the channels' `peer_url` (the copyable `srt://` line) instead of the announced address, e.g. the node's or an edge's name when the announced address is a pod IP that nobody outside the cluster can reach. Only the peer URL uses it |
 | `HOST_ID` | hostname | identity used in the default seed. It is not announced as an address |
-| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
+| `LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug` or `trace` |
 | `SRTGW_CONFIG_FILE` | unset | JSON file of the settings above plus `channels`. When it does not exist yet but its directory does, the gateway starts without channels (error `config_file_missing` in the log and `"config_file_missing": true` in `GET /api/v1/info`) and the first change creates it. Without the directory: exit 78 |
 
 A change of any setting but `LOG_LEVEL` needs a restart (`restart_required` in
@@ -157,7 +167,7 @@ runs on NVDEC or NVENC is its status's `video_codec_hw` (`nvdec`, `nvenc`,
 
 REST, all under `/api/v1`: `GET /status`, `GET /info`, `GET /nmos`,
 `GET /domains`, `GET|PUT /config`, `GET /config/export` (`?format=env`,
-`?secrets=1`), `POST /config/import`, `GET|POST /channels`,
+`?secrets=1`), `POST /config/import` (`?connections=1`), `GET|POST /channels`,
 `GET|PUT|DELETE /channels/:id`, `PUT /channels/:id/matrix`,
 `POST /channels/:id/route`, `GET /channels/:id/status`, `GET /channels/:id/thumbnail`,
 `GET /channels/:id/peer-url` (`?secrets=1`, below),
@@ -333,8 +343,15 @@ channel. It counts towards the memory limit of the gateway's container.
 `POST /api/v1/config/import` replaces the global settings and the whole channel
 list (a document without `channels` removes them), also while channels run; the
 globals then need a restart. Channels that exist keep their passphrases when the
-document has none. The export does not have the IS-05 connections; they are in
-`routes.json`.
+document has none.
+
+The exported document also has `connections`: `receivers` (per egress channel the MXL
+source of `video` and `audio`) and `senders_off` (per ingest channel the senders that
+NMOS switched off). An import leaves the connections alone, because a source can have
+moved since the export. `POST /api/v1/config/import?connections=1` (a checkbox in the UI)
+sets them like the document: a receiver that is not in it is disconnected, a sender that
+is not in it is on, and a connection that is the same goes on without an interruption. A
+document without valid `connections` is then refused with 400 and nothing is changed.
 
 The state of this function against the media function contract is in
 [`docs/contract-conformance.md`](docs/contract-conformance.md).

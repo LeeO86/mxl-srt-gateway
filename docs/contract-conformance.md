@@ -14,8 +14,6 @@ Class: **gateway** (SRT to and from MXL), permanent or per production.
 | MF-NMOS-10 | two channels can have the same label; then labels and group hints are equal too. The gateway warns and does not refuse it. Several audio outputs of one ingest share the label `<label> audio` (their group hints differ) |
 | MF-HLT-4 | `/livez` and `/readyz` only read values in memory, and the web port keeps at most 256 connections. The NMOS port (nmos-cpp) has no connection limit, so many idle clients there can use up the file descriptors (not measured here) |
 | MF-STA-13 | passphrases are in the configuration file, in plain text (SHOULD) |
-| MF-EXP-1 | the IS-05 routes (`routes.json`) are not in the export; everything else is |
-| MF-REL-8 | the release has the CHANGELOG section, digest and manifests; MXL commit and "what was tested" are not a fixed part |
 
 ## 1 About this document
 
@@ -162,7 +160,7 @@ Class: **gateway** (SRT to and from MXL), permanent or per production.
 
 | Id | Status | Evidence |
 | --- | --- | --- |
-| MF-EXP-1 | gap | the IS-05 routes (`routes.json`) are not in the export; everything else is |
+| MF-EXP-1 | met | settings, channels, and the NMOS state in `connections`; the import sets that only when asked; `tests/integration/connections.sh` |
 | MF-EXP-2 | met | unit tests: export, import, export |
 | MF-EXP-3 | met | README: replaces, not refused while running |
 | MF-EXP-4 | met | `?secrets=1` |
@@ -277,7 +275,7 @@ Class: **gateway** (SRT to and from MXL), permanent or per production.
 | MF-REL-5 | met | `ci.sh`, `readiness.sh`, `shutdown.sh`, `nmos_state.sh`. The removal of the own domain: unit test, `shutdown.sh` and `overlap.sh` |
 | MF-REL-6 | met | README, CHANGELOG, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `THIRD_PARTY_LICENSES.md`, `deploy/` |
 | MF-REL-7 | met | examples use `example` names; test addresses are private ranges |
-| MF-REL-8 | gap | the release has the CHANGELOG section, digest and manifests; MXL commit and "what was tested" are not a fixed part |
+| MF-REL-8 | met | `container.yaml`: CHANGELOG section, digest, manifests, MXL commit and what was tested. Runs for the first time with the next release |
 | MF-REL-9 | n/a | a rule for the release process, not for the repository |
 
 ## 18 What the platform provides
