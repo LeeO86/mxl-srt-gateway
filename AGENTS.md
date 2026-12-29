@@ -25,6 +25,7 @@ tests/integration/readiness.sh ./build/mxl-srt-gateway
 tests/integration/sender_switch.sh ./build/mxl-srt-gateway
 tests/integration/connections.sh ./build/mxl-srt-gateway
 tests/integration/start_errors.sh ./build/mxl-srt-gateway
+tests/integration/passphrase.sh ./build/mxl-srt-gateway
 tests/integration/liveness.sh ./build/mxl-srt-gateway
 ```
 

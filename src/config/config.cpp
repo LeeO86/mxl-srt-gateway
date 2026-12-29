@@ -563,18 +563,53 @@ std::map<std::string, std::vector<std::string>> duplicateLabels(Config const& co
     return labels;
 }
 
+namespace
+{
+bool badPassphrase(SrtEndpointConfig const& srt)
+{
+    return !srt.passphrase.empty() && (srt.passphrase.size() < 10 || srt.passphrase.size() > 80);
+}
+} // namespace
+
 std::set<std::string> badPassphrases(Config const& config)
 {
-    auto const bad = [](SrtEndpointConfig const& srt) { return !srt.passphrase.empty() && (srt.passphrase.size() < 10 || srt.passphrase.size() > 80); };
     std::set<std::string> channels;
     for (auto const& channel : config.channels)
     {
-        if (bad(channel.srt) || (channel.backup.enabled && bad(channel.backup.endpoint)))
+        if (badPassphrase(channel.srt) || (channel.backup.enabled && badPassphrase(channel.backup.endpoint)))
         {
             channels.insert(channel.id);
         }
     }
     return channels;
+}
+
+std::string startRefusal(ChannelConfig const& channel)
+{
+    bool const backup = channel.backup.enabled && badPassphrase(channel.backup.endpoint);
+    bool const internet = channel.srt.exposure == "internet" || (backup && channel.backup.endpoint.exposure == "internet");
+    return internet && (badPassphrase(channel.srt) || backup)
+               ? "not started: internet exposure needs a passphrase of 10 to 80 bytes, SRT ignores the one that is set"
+               : "";
+}
+
+void refuseNewBadPassphrases(Config const& next, Config const& current)
+{
+    std::string names;
+    for (auto const& channel : next.channels)
+    {
+        auto const old = std::find_if(current.channels.begin(), current.channels.end(), [&](ChannelConfig const& item) { return item.id == channel.id; });
+        bool const known = old != current.channels.end();
+        if ((badPassphrase(channel.srt) && !(known && old->srt.passphrase == channel.srt.passphrase)) ||
+            (badPassphrase(channel.backup.endpoint) && !(known && old->backup.endpoint.passphrase == channel.backup.endpoint.passphrase)))
+        {
+            names += (names.empty() ? "" : ", ") + channel.id + (channel.label.empty() || channel.label == channel.id ? "" : " (" + channel.label + ")");
+        }
+    }
+    if (!names.empty())
+    {
+        throw ConfigError("the SRT passphrase must have 10 to 80 bytes, SRT ignores another one: " + names + "; nothing was changed");
+    }
 }
 
 std::string assignListenerPort(Config const& config, ChannelConfig const& channel)

@@ -144,6 +144,7 @@ ChannelConfig ConfigStore::upsertChannel(std::string const& jsonText)
         next.channels.push_back(updated);
     }
     validateConfig(next);
+    refuseNewBadPassphrases(next, loaded_.config);
     loaded_.config = std::move(next);
     persistUnlocked();
     return updated;
@@ -299,6 +300,7 @@ void ConfigStore::importJson(std::string const& text)
     }
     auto const filePath = loaded_.config.configFile;
     auto reloaded = loadFromSources(globals, channels, loaded_.env);
+    refuseNewBadPassphrases(reloaded.config, loaded_.config);
     reloaded.config.configFile = filePath;
     reloaded.restartRequired = true;
     loaded_ = std::move(reloaded);

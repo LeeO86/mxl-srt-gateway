@@ -56,6 +56,7 @@ tests/integration/readiness.sh ./build/mxl-srt-gateway
 tests/integration/sender_switch.sh ./build/mxl-srt-gateway
 tests/integration/connections.sh ./build/mxl-srt-gateway
 tests/integration/start_errors.sh ./build/mxl-srt-gateway
+tests/integration/passphrase.sh ./build/mxl-srt-gateway
 tests/integration/liveness.sh ./build/mxl-srt-gateway
 tests/integration/ui_slow_client.sh ./build/mxl-srt-gateway
 ```
@@ -91,7 +92,11 @@ there, `routes.json` for the IS-05 connections of the receivers and `senders.jso
 for the senders that NMOS switched off) lives under `STATE_DIR`
 (default `/config`). Mount that directory if it must survive a restart.
 SRT takes a passphrase of 10 to 80 bytes (an umlaut counts as two) and ignores another one: that link is **not
-encrypted**. The gateway accepts it, but warns in the log (`srt_passphrase_length`) and in the UI.
+encrypted**. The UI, the API and an import refuse a new passphrase of another length (400; an import names
+the channels and changes nothing). One that is already in the configuration keeps working as before, with
+a warning in the log (`srt_passphrase_length`) and the UI, and the channel can still be edited. Only a channel
+with `exposure=internet` does not start with it: its state is `error` with the reason (log
+`channel_not_started`); the other channels run.
 Passphrases are stored in the config file in plain text, because that file is
 the secret; they are never logged and are omitted from the API unless
 `GET /api/v1/config/export?secrets=1` or `GET /api/v1/channels/:id/peer-url?secrets=1`.

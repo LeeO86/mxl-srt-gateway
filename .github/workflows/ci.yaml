@@ -132,6 +132,9 @@ jobs:
       - name: Wrong settings end the start
         run: tests/integration/start_errors.sh ./build/mxl-srt-gateway
 
+      - name: SRT passphrases of a wrong length
+        run: tests/integration/passphrase.sh ./build/mxl-srt-gateway
+
       - name: Liveness and a stalled media thread
         run: tests/integration/liveness.sh ./build/mxl-srt-gateway
 

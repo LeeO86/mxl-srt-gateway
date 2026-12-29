@@ -232,7 +232,7 @@ void ChannelManager::start()
     ids_ = makeNmosIds(config.nmosSeed);
     for (auto const& channel : config.channels)
     {
-        if (!channel.enabled || channel.srt.mode == "caller" || channel.srt.localPort == 0)
+        if (!channel.enabled || !startRefusal(channel).empty() || channel.srt.mode == "caller" || channel.srt.localPort == 0)
         {
             continue;
         }
@@ -249,7 +249,7 @@ void ChannelManager::start()
     loadSenders();
     for (auto const& channel : config.channels)
     {
-        if (channel.enabled)
+        if (channel.enabled && startRefusal(channel).empty())
         {
             launch(channel);
         }
@@ -431,6 +431,7 @@ void ChannelManager::supervise()
     std::set<std::pair<std::string, std::string>> senders;
     std::map<std::string, std::vector<std::string>> sameLabel;
     std::set<std::string> badPassphrase;
+    std::set<std::string> refused;
     std::string stalled;
     while (!stop_.load())
     {
@@ -485,7 +486,23 @@ void ChannelManager::supervise()
             }
         }
         sameLabel = labels;
-        auto const badLengths = badPassphrases(config);
+        auto badLengths = badPassphrases(config);
+        std::set<std::string> nowRefused;
+        for (auto const& channel : config.channels)
+        {
+            auto const reason = channel.enabled ? startRefusal(channel) : std::string{};
+            if (reason.empty())
+            {
+                continue;
+            }
+            badLengths.erase(channel.id);
+            nowRefused.insert(channel.id);
+            if (refused.count(channel.id) == 0)
+            {
+                log::error("channel_not_started", {{"channel", channel.id}, {"error", reason}});
+            }
+        }
+        refused = nowRefused;
         for (auto const& id : badLengths)
         {
             if (badPassphrase.count(id) == 0)
@@ -503,7 +520,7 @@ void ChannelManager::supervise()
         std::map<std::string, ChannelConfig> wanted;
         for (auto const& channel : config.channels)
         {
-            if (channel.enabled)
+            if (channel.enabled && startRefusal(channel).empty())
             {
                 wanted[channel.id] = channel;
             }
@@ -783,7 +800,8 @@ std::string ChannelManager::channelJson(std::string const& id, bool wrapped) con
     }
     if (!found)
     {
-        status.state = channel.enabled ? "connecting" : "idle";
+        status.error = channel.enabled ? startRefusal(channel) : "";
+        status.state = !status.error.empty() ? "error" : channel.enabled ? "connecting" : "idle";
         status.targetFormat = channel.target.label();
     }
     auto const videoRoute = route(id, true);
@@ -887,6 +905,14 @@ ProcessMetrics ChannelManager::metrics() const
         for (std::size_t output = 0; channel.direction == "ingest" && output <= channel.audioOutputs.size(); ++output)
         {
             metrics.senders.push_back({channel.id, senderName(output), channel.enabled && senderWanted(channel.id, output)});
+        }
+        if (channel.enabled && !startRefusal(channel).empty())
+        {
+            ChannelMetrics item;
+            item.id = channel.id;
+            item.egress = channel.direction == "egress";
+            item.state = stateCode("error");
+            metrics.channels.push_back(std::move(item));
         }
     }
     std::lock_guard const lock{mu_};

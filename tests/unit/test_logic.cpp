@@ -110,6 +110,59 @@ TEST_CASE("a passphrase that SRT does not take is found")
     CHECK(badPassphrases(config).size() == 1);
 }
 
+TEST_CASE("a new passphrase of a wrong length is refused, an old one stays")
+{
+    // As from an older configuration file.
+    ConfigStore store(loadFromSources({}, R"([
+        {"id":"old","label":"Old","srt":{"local_port":9001,"passphrase":"old-shrt"}},
+        {"id":"net","label":"Net","srt":{"local_port":9002,"passphrase":"net-shrt","exposure":"internet","accepted_streamids":["a"]}},
+        {"id":"good","label":"Good","srt":{"local_port":9003,"passphrase":"long-enough-1"}}])", {{"NMOS_HOST_ADDRESS", "10.1.2.3"}}));
+    auto const refusal = [](auto&& change) {
+        try
+        {
+            change();
+        }
+        catch (ConfigError const& error)
+        {
+            return std::string(error.what());
+        }
+        return std::string{};
+    };
+    auto const old = store.config().channels;
+    CHECK(startRefusal(old[0]).empty());
+    CHECK(startRefusal(old[1]).find("10 to 80 bytes") != std::string::npos);
+    CHECK(startRefusal(old[2]).empty());
+
+    // Saved for another reason, with and without the value.
+    store.upsertChannel(R"({"id":"old","label":"Renamed"})");
+    store.upsertChannel(R"({"id":"old","srt":{"passphrase":"old-shrt","latency_ms":300}})");
+    CHECK(store.config().channels[0].label == "Renamed");
+
+    auto const changed = refusal([&] { store.upsertChannel(R"({"id":"good","srt":{"passphrase":"new-shrt"}})"); });
+    CHECK(changed.find("good (Good)") != std::string::npos);
+    CHECK(changed.find("new-shrt") == std::string::npos);
+    CHECK(store.config().channels[2].srt.passphrase == "long-enough-1");
+    CHECK(!refusal([&] { store.upsertChannel(R"({"id":"old","srt":{"passphrase":"other-sh"}})"); }).empty());
+    CHECK(!refusal([&] { store.upsertChannel(R"({"id":"new","srt":{"passphrase":"new-shrt"}})"); }).empty());
+    CHECK(!refusal([&] { store.upsertChannel(R"({"id":"good","backup":{"endpoint":{"mode":"caller","passphrase":"new-shrt"}}})"); }).empty());
+    CHECK(store.config().channels.size() == 3);
+
+    // Its own backup, with and without the passphrases, and the same one in an empty gateway.
+    auto const backup = configToJson(store.snapshot(), true);
+    CHECK(refusal([&] { store.importJson(backup); }) == "");
+    CHECK(refusal([&] { store.importJson(configToJson(store.snapshot(), false)); }) == "");
+    ConfigStore fresh(loadFromSources({}, "[]", {{"NMOS_HOST_ADDRESS", "10.1.2.3"}}));
+    auto const import = refusal([&] { fresh.importJson(backup); });
+    CHECK(import.find("old (Renamed), net (Net)") != std::string::npos);
+    CHECK(import.find("good") == std::string::npos);
+    CHECK(import.find("shrt") == std::string::npos);
+    CHECK(fresh.config().channels.empty());
+
+    // Repaired.
+    store.upsertChannel(R"({"id":"net","srt":{"passphrase":"long-enough-2"}})");
+    CHECK(startRefusal(store.config().channels[1]).empty());
+}
+
 TEST_CASE("the exports have every setting")
 {
     auto const loaded = loadFromSources({}, "", {{"SRT_PEER_URL_HOST", "edge.example"}, {"NMOS_TAGS", R"({"a":["b"]})"}});

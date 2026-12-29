@@ -356,6 +356,9 @@ corporate firewall. Therefore:
 - Optional allow-list of peer IP ranges per channel.
 - Connection attempts are rate-limited per peer; repeated failures are counted
   (metric) and logged.
+- A passphrase has 10 to 80 bytes, because SRT ignores another one. A new one of a wrong length is
+  refused (400); one of an older configuration gives a warning, and an `internet` channel does not
+  start with it (state `error`), without stopping the others.
 - Passphrases are stored only in the config file (or a Kubernetes Secret), never
   returned by the API, and masked in logs.
 - Recommendation documented in the README: prefer **caller** mode towards a
