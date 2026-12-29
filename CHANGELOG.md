@@ -32,6 +32,10 @@ A controller can now switch a sender off and on, wrong settings end the start in
 - A release image is built only after all unit and integration tests of its commit have passed.
 - Tests `sender_switch.sh`, `connections.sh`, `start_errors.sh`, `passphrase.sh` and `liveness.sh` in `tests/integration/`.
 
+### Fixed
+
+- An IS-05 PATCH with `null` for `mxl_domain_id` or `mxl_flow_id` on a sender now means its own domain and flow, like `auto` (BCP-007-03). Before, `/active` showed `null`.
+
 ## 1.6.0 (2026-12-28)
 
 This version makes the egress react correctly when a source stops, moves or has its audio elsewhere, repairs the configuration import and the NMOS state, and keeps the gateway ready when the registry is lost.
