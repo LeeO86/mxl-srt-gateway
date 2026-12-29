@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## 1.7.0 (2026-12-29)
+
 A controller can now switch a sender off and on, wrong settings end the start instead of being ignored, and `/livez` sees a media thread that hangs.
 
 ### Changes to know before the update
