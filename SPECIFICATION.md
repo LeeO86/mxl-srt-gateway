@@ -117,6 +117,7 @@ Repository layout as the siblings (`.github/workflows`, `cmake`, `deploy`,
   writer (the flow goes from the disk) and keeps the SRT input, the resource and the flow
   id; `true` opens a writer for the same id, first grain within 1 s. An activation without
   `master_enable` changes nothing. Staged, active and the IS-04 subscription agree.
+  `"auto"` and `null` ids in a PATCH are the sender's own domain and flow.
   `STATE_DIR/senders.json` keeps the senders that are off (`{"off":{"<channel>":["video",
   "audio 1"]}}`). A stopped channel refuses `true` with 400 and keeps `false` for its next
   start; the staged `master_enable` is what the controller wants, `active` what is written.
