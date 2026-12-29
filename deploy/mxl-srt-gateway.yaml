@@ -30,7 +30,7 @@ spec:
         supplementalGroups: [1000]
       containers:
         - name: gateway
-          image: ghcr.io/leeo86/mxl-srt-gateway:1.6.0
+          image: ghcr.io/leeo86/mxl-srt-gateway:1.7.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
