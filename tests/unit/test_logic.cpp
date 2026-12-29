@@ -27,6 +27,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <map>
 #include <set>
 #include <sstream>
@@ -38,6 +39,7 @@
 #include <netinet/in.h>
 #include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 using namespace srtgw;
@@ -619,6 +621,67 @@ TEST_CASE("an export without secrets can be imported again with an internet chan
     // An instance without that channel has no passphrase to keep.
     ConfigStore fresh(loadFromSources({}, "[]", env));
     CHECK_THROWS_AS(fresh.importJson(document), ConfigError);
+}
+
+TEST_CASE("a save that hangs on the volume does not hold the config")
+{
+    auto const dir = std::filesystem::temp_directory_path() / ("srtgw-save-" + std::to_string(::getpid()));
+    std::filesystem::create_directories(dir);
+    auto const file = (dir / "config.json").string();
+    auto loaded = loadFromSources({}, "[]", {{"NMOS_HOST_ADDRESS", "10.1.2.3"}});
+    loaded.config.configFile = file;
+    ConfigStore store(loaded);
+    auto const onDisk = [&] {
+        std::map<std::string, std::string> globals;
+        std::string channels;
+        readConfigFile(file, &globals, &channels);
+        std::set<std::string> ids;
+        for (auto const& channel : loadFromSources({}, channels, {{"NMOS_HOST_ADDRESS", "10.1.2.3"}}).config.channels)
+        {
+            ids.insert(channel.id);
+        }
+        return ids;
+    };
+
+    // The open of a FIFO waits for a reader; then its fsync fails, so this save must say so.
+    REQUIRE(::mkfifo((file + ".tmp").c_str(), 0600) == 0);
+    auto first = std::async(std::launch::async, [&] {
+        try
+        {
+            store.upsertChannel(R"({"id":"a"})");
+        }
+        catch (ConfigError const& error)
+        {
+            return std::string(error.what());
+        }
+        return std::string{};
+    });
+    CHECK(first.wait_for(std::chrono::milliseconds(300)) == std::future_status::timeout);
+    auto read = std::async(std::launch::async, [&] { return store.config().channels.size(); });
+    CHECK(read.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    auto second = std::async(std::launch::async, [&] { store.upsertChannel(R"({"id":"b"})"); });
+    CHECK(second.wait_for(std::chrono::milliseconds(300)) == std::future_status::timeout);
+    int const reader = ::open((file + ".tmp").c_str(), O_RDONLY | O_CLOEXEC);
+    CHECK(first.get().find("cannot write") != std::string::npos);
+    CHECK(read.get() == 1);
+    CHECK_NOTHROW(second.get());
+    ::close(reader);
+    CHECK(onDisk() == std::set<std::string>{"a", "b"});
+
+    // Saves that overlap: the file has all of them at the end.
+    std::vector<std::thread> threads;
+    std::set<std::string> all = {"a", "b"};
+    for (int i = 0; i < 8; ++i)
+    {
+        all.insert("t" + std::to_string(i));
+        threads.emplace_back([&store, i] { store.upsertChannel(R"({"id":"t)" + std::to_string(i) + R"("})"); });
+    }
+    for (auto& thread : threads)
+    {
+        thread.join();
+    }
+    CHECK(onDisk() == all);
+    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("a null in an imported document counts as missing")

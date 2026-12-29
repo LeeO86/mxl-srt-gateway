@@ -33,6 +33,7 @@ A controller can now switch a sender off and on, wrong settings end the start in
 
 ### Fixed
 
+- A configuration save that hangs on its volume no longer holds up the media threads, so `/livez` stays 200 and the pod is not restarted.
 - An IS-05 PATCH with `null` for `mxl_domain_id` or `mxl_flow_id` on a sender now means its own domain and flow, like `auto` (BCP-007-03). Before, `/active` showed `null`.
 
 ## 1.6.0 (2026-12-28)

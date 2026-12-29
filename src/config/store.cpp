@@ -49,30 +49,9 @@ void ConfigStore::setRestartRequired(bool value)
     loaded_.restartRequired = value;
 }
 
-void ConfigStore::persistUnlocked() const
-{
-    if (loaded_.config.configFile.empty())
-    {
-        return;
-    }
-    std::string error;
-    auto saved = json::parse(configToJson(loaded_, true), &error);
-    if (loaded_.origin.at("NMOS_HOST_ADDRESS") == ValueOrigin::Default)
-    {
-        // Found on this host: the next start, maybe on another one, looks again.
-        saved.get<picojson::object>().erase("NMOS_HOST_ADDRESS");
-        saved.get<picojson::object>().erase("SRTGW_PUBLIC_IP");
-    }
-    auto const text = saved.serialize();
-    if (!replaceFile(loaded_.config.configFile, text + "\n", &error))
-    {
-        throw ConfigError(error);
-    }
-}
-
 ChannelConfig ConfigStore::upsertChannel(std::string const& jsonText)
 {
-    std::lock_guard const lock{mutex_};
+    std::unique_lock lock{mutex_};
     std::string error;
     auto const root = json::parse(jsonText, &error);
     if (!error.empty())
@@ -146,13 +125,14 @@ ChannelConfig ConfigStore::upsertChannel(std::string const& jsonText)
     validateConfig(next);
     refuseNewBadPassphrases(next, loaded_.config);
     loaded_.config = std::move(next);
-    persistUnlocked();
+    lock.unlock();
+    save();
     return updated;
 }
 
 bool ConfigStore::removeChannel(std::string const& id)
 {
-    std::lock_guard const lock{mutex_};
+    std::unique_lock lock{mutex_};
     auto& channels = loaded_.config.channels;
     auto const before = channels.size();
     channels.erase(std::remove_if(channels.begin(), channels.end(), [&](ChannelConfig const& channel) { return channel.id == id; }), channels.end());
@@ -160,13 +140,14 @@ bool ConfigStore::removeChannel(std::string const& id)
     {
         return false;
     }
-    persistUnlocked();
+    lock.unlock();
+    save();
     return true;
 }
 
 void ConfigStore::replaceGlobals(std::map<std::string, std::string> const& values)
 {
-    std::lock_guard const lock{mutex_};
+    std::unique_lock lock{mutex_};
     std::map<std::string, std::string> fileValues = {
         {"HOST_ID", loaded_.config.hostId},
         {"MXL_DOMAIN_SCAN_PATH", loaded_.config.mxlDomainScanPath},
@@ -243,7 +224,8 @@ void ConfigStore::replaceGlobals(std::map<std::string, std::string> const& value
         validateConfig(reloaded.config);
     }
     loaded_ = std::move(reloaded);
-    persistUnlocked();
+    lock.unlock();
+    save();
 }
 
 void ConfigStore::importJson(std::string const& text)
@@ -272,7 +254,7 @@ void ConfigStore::importJson(std::string const& text)
             globals[key] = json::fieldString(root, key, "");
         }
     }
-    std::lock_guard const lock{mutex_};
+    std::unique_lock lock{mutex_};
     if (json::has(root, "channels"))
     {
         auto sent = *json::field(root, "channels");
@@ -304,7 +286,8 @@ void ConfigStore::importJson(std::string const& text)
     reloaded.config.configFile = filePath;
     reloaded.restartRequired = true;
     loaded_ = std::move(reloaded);
-    persistUnlocked();
+    lock.unlock();
+    save();
 }
 
 void ConfigStore::importEnv(std::string const& text)
@@ -330,7 +313,26 @@ void ConfigStore::importEnv(std::string const& text)
 
 void ConfigStore::save() const
 {
-    std::lock_guard const lock{mutex_};
-    persistUnlocked();
+    // A volume can hang here for long, and media threads read the config: so not under mutex_. The
+    // text is taken when it is this save's turn, so the last one on the disk is the newest.
+    std::lock_guard const fileLock{fileMutex_};
+    auto const loaded = snapshot();
+    if (loaded.config.configFile.empty())
+    {
+        return;
+    }
+    std::string error;
+    auto saved = json::parse(configToJson(loaded, true), &error);
+    if (loaded.origin.at("NMOS_HOST_ADDRESS") == ValueOrigin::Default)
+    {
+        // Found on this host: the next start, maybe on another one, looks again.
+        saved.get<picojson::object>().erase("NMOS_HOST_ADDRESS");
+        saved.get<picojson::object>().erase("SRTGW_PUBLIC_IP");
+    }
+    auto const text = saved.serialize();
+    if (!replaceFile(loaded.config.configFile, text + "\n", &error))
+    {
+        throw ConfigError(error);
+    }
 }
 } // namespace srtgw
