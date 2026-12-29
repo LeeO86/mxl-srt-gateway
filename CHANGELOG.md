@@ -17,7 +17,6 @@ A controller can now switch a sender off and on, wrong settings end the start in
   - Other channels that have one keep running, with the warning "not encrypted" in the log (`srt_passphrase_length`), the UI and the status (`passphrase_length_wrong`). They can still be edited.
   - A new or changed passphrase of a wrong length gets 400. An import with one, for example of an old backup into a new gateway, is refused as a whole and names the channels.
 - **No more image tags `X.Y` and `X`.** Use the full version or the digest. The existing ones stay where they are.
-
 - **The licence texts are corrected.** The image label, README and `THIRD_PARTY_NOTICES.md` say GPL-3.0-or-later for the program in the image, because FFmpeg is built with `--enable-gpl` and `--enable-version3`; they said GPL-2.0-or-later. The build is the same as before, and the gateway's own source code stays MIT.
 
 ### New
