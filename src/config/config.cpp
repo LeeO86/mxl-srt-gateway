@@ -586,9 +586,9 @@ std::set<std::string> badPassphrases(Config const& config)
 
 std::string startRefusal(ChannelConfig const& channel)
 {
-    bool const backup = channel.backup.enabled && badPassphrase(channel.backup.endpoint);
-    bool const internet = channel.srt.exposure == "internet" || (backup && channel.backup.endpoint.exposure == "internet");
-    return internet && (badPassphrase(channel.srt) || backup)
+    // Each link counts for itself: a wrong one that is internal only gets the warning.
+    auto const refused = [](SrtEndpointConfig const& srt) { return srt.exposure == "internet" && badPassphrase(srt); };
+    return refused(channel.srt) || (channel.backup.enabled && refused(channel.backup.endpoint))
                ? "not started: internet exposure needs a passphrase of 10 to 80 bytes, SRT ignores the one that is set"
                : "";
 }
@@ -601,7 +601,9 @@ void refuseNewBadPassphrases(Config const& next, Config const& current)
         auto const old = std::find_if(current.channels.begin(), current.channels.end(), [&](ChannelConfig const& item) { return item.id == channel.id; });
         bool const known = old != current.channels.end();
         if ((badPassphrase(channel.srt) && !(known && old->srt.passphrase == channel.srt.passphrase)) ||
-            (badPassphrase(channel.backup.endpoint) && !(known && old->backup.endpoint.passphrase == channel.backup.endpoint.passphrase)))
+            (badPassphrase(channel.backup.endpoint) && !(known && old->backup.endpoint.passphrase == channel.backup.endpoint.passphrase)) ||
+            // An old one that would stop the channel now: its link gets internet exposure, or that backup is switched on.
+            (known && !startRefusal(channel).empty() && startRefusal(*old).empty()))
         {
             names += (names.empty() ? "" : ", ") + channel.id + (channel.label.empty() || channel.label == channel.id ? "" : " (" + channel.label + ")");
         }

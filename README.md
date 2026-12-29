@@ -95,8 +95,9 @@ SRT takes a passphrase of 10 to 80 bytes (an umlaut counts as two) and ignores a
 encrypted**. The UI, the API and an import refuse a new passphrase of another length (400; an import names
 the channels and changes nothing). One that is already in the configuration keeps working as before, with
 a warning in the log (`srt_passphrase_length`) and the UI, and the channel can still be edited. Only a channel
-with `exposure=internet` does not start with it: its state is `error` with the reason (log
-`channel_not_started`); the other channels run.
+whose main link or enabled backup has `exposure=internet` and such a passphrase does not start, with both
+links: its state is `error` with the reason (log `channel_not_started`); the other channels run. A change
+that would stop a channel this way, like the switch to `exposure=internet`, gets 400.
 Passphrases are stored in the config file in plain text, because that file is
 the secret; they are never logged and are omitted from the API unless
 `GET /api/v1/config/export?secrets=1` or `GET /api/v1/channels/:id/peer-url?secrets=1`.

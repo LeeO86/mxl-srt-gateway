@@ -22,6 +22,18 @@ cat > "$WORK/config.json" <<JSON
     {"id": "old", "label": "Old", "direction": "ingest",
      "srt": {"mode": "listener", "local_address": "127.0.0.1", "local_port": 19281, "passphrase": "old-shrt"},
      "target": {"width": 1280, "height": 720, "scan": "progressive", "rate": "25"}},
+    {"id": "inback", "label": "inback", "direction": "ingest",
+     "srt": {"mode": "listener", "local_address": "127.0.0.1", "local_port": 19283, "passphrase": "long-enough-3",
+             "exposure": "internet", "accepted_streamids": ["a"]},
+     "backup": {"enabled": true, "endpoint": {"mode": "caller", "remote_host": "127.0.0.1", "remote_port": 19299,
+                "passphrase": "bak-shrt", "exposure": "internal"}},
+     "target": {"width": 1280, "height": 720, "scan": "progressive", "rate": "25"}},
+    {"id": "netback", "label": "netback", "direction": "ingest",
+     "srt": {"mode": "listener", "local_address": "127.0.0.1", "local_port": 19284, "passphrase": "long-enough-4",
+             "exposure": "internal", "accepted_streamids": ["a"]},
+     "backup": {"enabled": true, "endpoint": {"mode": "caller", "remote_host": "127.0.0.1", "remote_port": 19299,
+                "passphrase": "bak-shrt", "exposure": "internet"}},
+     "target": {"width": 1280, "height": 720, "scan": "progressive", "rate": "25"}},
     {"id": "good", "label": "Good", "direction": "ingest",
      "srt": {"mode": "listener", "local_address": "127.0.0.1", "local_port": 19282, "passphrase": "long-enough-1"},
      "target": {"width": 1280, "height": 720, "scan": "progressive", "rate": "25"}}]
@@ -95,8 +107,11 @@ try:
     assert port_free(19280) and not written("net"), "the internet channel runs"
     assert not now["old"]["error"] and now["old"]["passphrase_length_wrong"] and not now["good"]["passphrase_length_wrong"], now
     assert 'mxl_srt_gateway_channel_state{channel="net"' in req("/metrics")
+    # Each link counts for itself: a wrong internal backup stops nothing, a wrong internet backup both links.
+    assert now["inback"]["state"] != "error" and now["inback"]["passphrase_length_wrong"] and not port_free(19283), now["inback"]
+    assert now["netback"]["state"] == "error" and "10 to 80 bytes" in now["netback"]["error"] and port_free(19284), now["netback"]
     log = open(f"{work}/gw.log").read()
-    assert log.count('"event":"channel_not_started"') == 1 and log.count('"event":"srt_passphrase_length"') == 1 and "shrt" not in log, log
+    assert log.count('"event":"channel_not_started"') == 2 and log.count('"event":"srt_passphrase_length"') == 2 and "shrt" not in log, log
     print("internet channel not started, the others run ok")
 
     assert "good (Good)" in refused("/api/v1/channels/good", "PUT", {"srt": {"passphrase": "new-shrt"}})
@@ -104,6 +119,20 @@ try:
     req("/api/v1/channels/old", "PUT", {"label": "Renamed"})
     assert channels()["old"]["label"] == "Renamed"
     print("new value refused, old channel edited ok")
+
+    # A change that would stop a running channel with an old value.
+    refused("/api/v1/channels/old", "PUT", {"srt": {"exposure": "internet", "accepted_streamids": ["a"]}})
+    refused("/api/v1/channels/inback", "PUT", {"backup": {"endpoint": {"exposure": "internet"}}})
+    req("/api/v1/channels/netback", "PUT", {"backup": {"enabled": False}})
+    wait("without its backup the channel runs", lambda: channels()["netback"]["state"] != "error" and not port_free(19284))
+    refused("/api/v1/channels/netback", "PUT", {"backup": {"enabled": True}})
+    time.sleep(1)
+    now = channels()
+    assert all(now[name]["state"] != "error" for name in ("old", "inback", "netback")), now
+    assert not any(port_free(port) for port in (19281, 19283, 19284)), "a refused change stopped a channel"
+    for name in ("inback", "netback"):
+        req(f"/api/v1/channels/{name}", "DELETE")
+    print("change that would stop a channel refused ok")
 
     # A backup from here goes in again here, but not into a gateway without these channels.
     backup = req("/api/v1/config/export?secrets=1")

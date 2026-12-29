@@ -163,6 +163,58 @@ TEST_CASE("a new passphrase of a wrong length is refused, an old one stays")
     CHECK(startRefusal(store.config().channels[1]).empty());
 }
 
+TEST_CASE("only a wrong passphrase on an internet link stops the channel")
+{
+    auto const channel = [](std::string const& mainExposure, std::string const& mainPass, std::string const& backupExposure, std::string const& backupPass) {
+        ChannelConfig c;
+        c.id = "a";
+        c.srt.localPort = 9001;
+        c.srt.acceptedStreamIds = {"a"};
+        c.srt.exposure = mainExposure;
+        c.srt.passphrase = mainPass;
+        c.backup.enabled = true;
+        c.backup.endpoint.mode = "caller";
+        c.backup.endpoint.remoteHost = "10.1.2.4";
+        c.backup.endpoint.remotePort = 9100;
+        c.backup.endpoint.exposure = backupExposure;
+        c.backup.endpoint.passphrase = backupPass;
+        return c;
+    };
+    std::string const good = "long-enough-1";
+    std::string const bad = "old-shrt";
+    CHECK(startRefusal(channel("internet", good, "internal", bad)).empty());
+    CHECK(startRefusal(channel("internal", bad, "internet", good)).empty());
+    CHECK(startRefusal(channel("internal", bad, "internal", bad)).empty());
+    CHECK(!startRefusal(channel("internet", bad, "internal", good)).empty());
+    CHECK(!startRefusal(channel("internal", good, "internet", bad)).empty());
+    auto off = channel("internal", good, "internet", bad);
+    off.backup.enabled = false;
+    CHECK(startRefusal(off).empty());
+
+    // A change that would stop a channel with an old value is refused; one that is stopped can be edited.
+    auto const refused = [](ChannelConfig const& before, ChannelConfig const& after) {
+        Config current;
+        Config next;
+        current.channels = {before};
+        next.channels = {after};
+        try
+        {
+            refuseNewBadPassphrases(next, current);
+        }
+        catch (ConfigError const&)
+        {
+            return true;
+        }
+        return false;
+    };
+    CHECK(refused(channel("internal", bad, "internal", good), channel("internet", bad, "internal", good)));
+    CHECK(refused(channel("internal", good, "internal", bad), channel("internal", good, "internet", bad)));
+    CHECK(refused(off, channel("internal", good, "internet", bad)));
+    CHECK(!refused(channel("internal", good, "internal", bad), channel("internet", good, "internal", bad)));
+    CHECK(!refused(channel("internet", bad, "internal", good), channel("internet", bad, "internal", good)));
+    CHECK(!refused(channel("internet", bad, "internal", good), channel("internal", bad, "internal", good)));
+}
+
 TEST_CASE("the exports have every setting")
 {
     auto const loaded = loadFromSources({}, "", {{"SRT_PEER_URL_HOST", "edge.example"}, {"NMOS_TAGS", R"({"a":["b"]})"}});
