@@ -353,9 +353,82 @@ std::vector<std::string> globalKeys()
         "SRTGW_HISTORY_DURATION_NS", "SRT_PEER_URL_HOST", "STATE_DIR", "SHUTDOWN_TIMEOUT_S", "MXL_CLEANUP_ON_EXIT", "WIDGET_FRAME_ANCESTORS"};
 }
 
-bool isRestartKey(std::string const& key)
+std::map<std::string, std::string> globalValues(Config const& config)
 {
-    return key != "LOG_LEVEL";
+    return {
+        {"HOST_ID", config.hostId},
+        {"MXL_DOMAIN_SCAN_PATH", config.mxlDomainScanPath},
+        {"MXL_OUTPUT_DOMAIN_DIR", config.mxlOutputDomainDir},
+        {"MXL_OUTPUT_DOMAIN_ID", config.mxlOutputDomainId},
+        {"DECODER", config.decoder},
+        {"ENCODER", config.encoder},
+        {"SRT_PORT_RANGE", std::to_string(config.srtPortMin) + "-" + std::to_string(config.srtPortMax)},
+        {"NMOS_REGISTRY_ADDRESS", config.nmosRegistryAddress},
+        {"NMOS_REGISTRY_PORT", std::to_string(config.nmosRegistryPort)},
+        {"NMOS_QUERY_ADDRESS", config.nmosQueryAddress},
+        {"NMOS_QUERY_PORT", std::to_string(config.nmosQueryPort)},
+        {"NMOS_DNS_SD", config.nmosDnsSd ? "true" : "false"},
+        {"NMOS_PORT", std::to_string(config.nmosPort)},
+        {"NMOS_SEED", config.nmosSeed},
+        {"NMOS_LABEL", config.nmosLabel},
+        {"NMOS_TAGS", config.nmosTagsJson},
+        {"WEB_PORT", std::to_string(config.webPort)},
+        {"WIDGET_FRAME_ANCESTORS", config.widgetFrameAncestors},
+        {"LOG_LEVEL", config.logLevel},
+        {"NMOS_HOST_ADDRESS", config.hostAddress},
+        {"SRTGW_PUBLIC_IP", config.hostAddress},
+        {"SRT_PEER_URL_HOST", config.peerUrlHost},
+        {"MXL_HISTORY_DURATION_MS", std::to_string(config.historyDurationNs / 1000000)},
+        {"SRTGW_HISTORY_DURATION_NS", std::to_string(config.historyDurationNs)},
+        {"STATE_DIR", config.stateDir},
+        {"SHUTDOWN_TIMEOUT_S", std::to_string(config.shutdownTimeoutS)},
+        {"MXL_CLEANUP_ON_EXIT", config.cleanupOnExit ? "true" : "false"},
+    };
+}
+
+bool needsRestart(Config const& before, Config const& after)
+{
+    auto const old = globalValues(before);
+    auto const now = globalValues(after);
+    return std::any_of(old.begin(), old.end(), [&](auto const& item) {
+        // These are read each time they are used.
+        return !oneOf(item.first, {"LOG_LEVEL", "SRT_PEER_URL_HOST", "WIDGET_FRAME_ANCESTORS"}) && now.at(item.first) != item.second;
+    });
+}
+
+std::string mainName(std::string const& key)
+{
+    if (key == "SRTGW_PUBLIC_IP")
+    {
+        return "NMOS_HOST_ADDRESS";
+    }
+    return key == "MXL_HISTORY_DURATION_NS" || key == "SRTGW_HISTORY_DURATION_NS" ? "MXL_HISTORY_DURATION_MS" : key;
+}
+
+std::map<std::string, std::string> savedValues(LoadedConfig const& loaded)
+{
+    auto values = globalValues(loaded.config);
+    for (auto const& key : globalKeys())
+    {
+        auto const origin = loaded.origin.at(mainName(key));
+        if (origin == ValueOrigin::Env)
+        {
+            auto const old = loaded.file.find(key);
+            values.erase(key);
+            if (old != loaded.file.end())
+            {
+                values[key] = old->second;
+            }
+        }
+        else if (origin == ValueOrigin::Default &&
+                 oneOf(mainName(key), {"NMOS_HOST_ADDRESS", "NMOS_QUERY_ADDRESS", "NMOS_QUERY_PORT", "MXL_OUTPUT_DOMAIN_DIR"}))
+        {
+            // Found on this host, or made from another setting: the next start does it again. The
+            // other defaults are kept, so that no NMOS id and no domain id changes by itself.
+            values.erase(key);
+        }
+    }
+    return values;
 }
 
 AccessPolicy policyFor(SrtEndpointConfig const& endpoint)
@@ -659,6 +732,7 @@ LoadedConfig loadFromSources(std::map<std::string, std::string> const& fileValue
     loaded.env = envValues;
     // A reload keeps the channels it is given (changed through the API since the start).
     loaded.env.erase("SRTGW_CHANNELS_JSON");
+    loaded.file = fileValues;
     auto take = [&](std::string const& key, std::string const& fallback) {
         if (envValues.count(key) != 0)
         {
@@ -672,6 +746,14 @@ LoadedConfig loadFromSources(std::map<std::string, std::string> const& fileValue
         }
         loaded.origin[key] = ValueOrigin::Default;
         return fallback;
+    };
+    // A setting that follows another one. 1.7.0 wrote these into the file too: a value there that is
+    // the same as the followed one still follows.
+    auto const follows = [&](std::string const& key, bool same) {
+        if (loaded.origin[key] == ValueOrigin::File && same)
+        {
+            loaded.origin[key] = ValueOrigin::Default;
+        }
     };
 
     std::string error;
@@ -688,10 +770,12 @@ LoadedConfig loadFromSources(std::map<std::string, std::string> const& fileValue
         loaded.config.nmosQueryAddress = loaded.config.nmosRegistryAddress;
         loaded.origin["NMOS_QUERY_ADDRESS"] = ValueOrigin::Default;
     }
+    follows("NMOS_QUERY_ADDRESS", loaded.config.nmosQueryAddress == loaded.config.nmosRegistryAddress);
     auto const querySet = envValues.count("NMOS_QUERY_PORT") != 0 || fileValues.count("NMOS_QUERY_PORT") != 0;
     if (querySet)
     {
         loaded.config.nmosQueryPort = envInt({{"NMOS_QUERY_PORT", take("NMOS_QUERY_PORT", "0")}}, "NMOS_QUERY_PORT", 0, &error);
+        follows("NMOS_QUERY_PORT", loaded.config.nmosQueryPort == loaded.config.nmosRegistryPort + 1);
     }
     else
     {
@@ -821,6 +905,7 @@ LoadedConfig loadFromSources(std::map<std::string, std::string> const& fileValue
     }
     auto const dirDefault = loaded.config.mxlDomainScanPath + "/srtgw-" + shortId(loaded.config.mxlOutputDomainId);
     loaded.config.mxlOutputDomainDir = take("MXL_OUTPUT_DOMAIN_DIR", dirDefault);
+    follows("MXL_OUTPUT_DOMAIN_DIR", loaded.config.mxlOutputDomainDir == dirDefault);
 
     std::string channelsJson = channelsJsonFromFile;
     if (envValues.count("SRTGW_CHANNELS_JSON") != 0)

@@ -159,6 +159,9 @@ struct LoadedConfig
     bool restartRequired = false;
     // The environment loadFromSources was given (without SRTGW_CHANNELS_JSON), so a reload keeps its precedence.
     std::map<std::string, std::string> env;
+    // The settings loadFromSources was given from the file. A setting that the environment has now
+    // stays in the file as it was.
+    std::map<std::string, std::string> file;
 };
 
 ChannelConfig defaultIngest(std::string const& id, int port);
@@ -176,7 +179,14 @@ std::string configToEnv(Config const& config);
 // GET /api/v1/info: versions, the node label, the announced address and the config file.
 std::string infoJson(Config const& config);
 
-bool isRestartKey(std::string const& key);
+std::map<std::string, std::string> globalValues(Config const& config);
+// A changed value of `before` that applies only after a restart.
+bool needsRestart(Config const& before, Config const& after);
+// The settings that belong in the file: not the ones the environment has, and not the ones that
+// follow another setting (the Query API, the output directory).
+std::map<std::string, std::string> savedValues(LoadedConfig const& loaded);
+// NMOS_HOST_ADDRESS and MXL_HISTORY_DURATION_MS have more names: the one the origin is kept under.
+std::string mainName(std::string const& key);
 std::vector<std::string> globalKeys();
 void validateConfig(Config const& config);
 // The labels more than one channel has, with those channels' ids.

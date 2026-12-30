@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# The settings API: a change that cannot be saved does not apply, values of the environment stay out of the file, null resets a setting, settings that follow
+# another one follow it, and restart_required only for what needs it.
+# Usage: tests/integration/settings.sh [gateway]
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+BIN="${1:-$ROOT/build/mxl-srt-gateway}"
+WORK="$(mktemp -d)"
+trap 'rc=$?; if [ "$rc" != 0 ]; then tail -n 40 "$WORK/gw.log" >&2 || true; fi; rm -rf "$WORK"' EXIT
+mkdir -p "$WORK/mxl" "$WORK/state"
+cat > "$WORK/config.json" <<JSON
+{
+  "WEB_PORT": 18156, "SRT_PORT_RANGE": "19320-19329", "NMOS_PORT": 13298, "NMOS_REGISTRY_PORT": 3210, "NMOS_QUERY_PORT": 3211,
+  "MXL_DOMAIN_SCAN_PATH": "$WORK/mxl", "MXL_OUTPUT_DOMAIN_DIR": "$WORK/mxl/out", "STATE_DIR": "$WORK/state",
+  "DECODER": "cpu", "ENCODER": "cpu", "channels": []
+}
+JSON
+
+python3 - "$BIN" "$WORK" <<'PY'
+import json, os, signal, subprocess, sys, time, urllib.error, urllib.request
+binary, work = sys.argv[1:3]
+path = work + "/config.json"
+gw = None
+failed = []
+
+def req(url, method="GET", body=None):
+    data = body.encode() if isinstance(body, str) else None if body is None else json.dumps(body).encode()
+    try:
+        with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18156" + url, data=data, method=method), timeout=5) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+def start(**env):
+    global gw
+    gw = subprocess.Popen([binary], env={**os.environ, "SRTGW_CONFIG_FILE": path, **env}, stdout=open(work + "/gw.log", "a"), stderr=subprocess.STDOUT)
+    for _ in range(50):
+        try:
+            return req("/api/v1/config")[1]
+        except OSError:
+            time.sleep(0.2)
+    sys.exit("the gateway does not answer")
+
+def stop():
+    gw.send_signal(signal.SIGTERM)
+    gw.wait(20)
+
+def check(what, ok, detail=""):
+    print("ok  " if ok else "FAIL", what, "" if ok else detail)
+    if not ok:
+        failed.append(what)
+
+put = lambda body: req("/api/v1/config", "PUT", body)
+load = lambda body: req("/api/v1/config/import", "POST", body)
+log = lambda: open(work + "/gw.log").read()
+
+try:
+    start(NMOS_LABEL="from env")
+    # Restart
+    code, answer = put({"SRT_PEER_URL_HOST": "edge.example", "WIDGET_FRAME_ANCESTORS": "'none'"})
+    check("settings that apply at once need no restart", code == 200 and not answer["restart_required"], answer)
+    code, answer = load(req("/api/v1/config/export")[1])
+    check("an import of the own export needs no restart", code == 200 and not answer["restart_required"], answer)
+    # Registry
+    code, answer = put({"NMOS_REGISTRY_PORT": 4000})
+    check("the query port follows the registry", answer.get("NMOS_QUERY_PORT") == 4001, answer.get("NMOS_QUERY_PORT"))
+    check("a changed port needs a restart", answer["restart_required"])
+    # Environment
+    saved = json.load(open(path))
+    check("a value of the environment is not in the file", "NMOS_LABEL" not in saved, saved.get("NMOS_LABEL"))
+    code, answer = put({"NMOS_LABEL": "other"})
+    check("a change of it is said to have no effect", code == 200 and "NMOS_LABEL" in str(answer.get("warnings")), answer.get("warnings"))
+    # Reset
+    put({"SHUTDOWN_TIMEOUT_S": 30})
+    code, answer = put({"SHUTDOWN_TIMEOUT_S": None})
+    check("null resets", code == 200 and answer["SHUTDOWN_TIMEOUT_S"] == 10, answer.get("SHUTDOWN_TIMEOUT_S"))
+    req("/api/v1/channels", "POST", {"id": "a", "srt": {"mode": "listener", "local_port": 19320}})
+    # A volume that is full: like /dev/full, no byte is written.
+    full = lambda: os.path.lexists(path + ".tmp") or os.symlink("/dev/full", path + ".tmp")
+    full()
+    code, answer = req("/api/v1/channels/a", "PUT", {"label": "not saved"})
+    check("a change that cannot be saved is refused", code == 400, code)
+    check("and does not apply", req("/api/v1/channels/a")[1]["label"] != "not saved")
+    full()
+    code, answer = put({"LOG_LEVEL": "error"})
+    check("the same for a setting", code == 400 and req("/api/v1/config")[1]["LOG_LEVEL"] == "info")
+    if os.path.lexists(path + ".tmp"):
+        os.remove(path + ".tmp")
+    stop()
+    config = start()
+    check("without the variable the label is empty again", config["NMOS_LABEL"] == "", config["NMOS_LABEL"])
+finally:
+    stop()
+sys.exit(1 if failed else 0)
+PY
+echo "settings ok"

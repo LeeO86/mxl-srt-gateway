@@ -4,7 +4,7 @@
 import { computed, onMounted, ref } from "vue";
 import OriginBadge from "./OriginBadge.vue";
 import { api, copyText, download } from "../api.js";
-import { hasConfigFile, importConfig, importDraft, live, refreshConfig, saveSettings, settingsEdits } from "../store.js";
+import { AT_ONCE, hasConfigFile, importConfig, importDraft, live, refreshConfig, saveSettings, settingsEdits } from "../store.js";
 
 const exportDoc = ref("");
 const envText = ref("");
@@ -48,7 +48,7 @@ const DESCRIPTIONS = {
   LOG_LEVEL: "error, warn, info, debug or trace. Applies at once.",
 };
 const ALIASES = ["SRTGW_PUBLIC_IP", "SRTGW_HISTORY_DURATION_NS"];
-const META = ["origin", "restart_required", "channels"];
+const META = ["origin", "restart_required", "channels", "warnings"];
 
 const settings = computed(() => {
   const config = live.config || {};
@@ -61,9 +61,9 @@ const settings = computed(() => {
         key,
         value: String(config[key] ?? ""),
         origin,
-        // Without a configuration file a restart forgets a saved value, so only LOG_LEVEL (at once) is worth saving.
-        editable: origin !== "env" && !ALIASES.includes(key) && (hasConfigFile.value || key === "LOG_LEVEL"),
-        restart: key !== "LOG_LEVEL",
+        // Without a configuration file a restart forgets a saved value, so only what applies at once is worth saving.
+        editable: origin !== "env" && !ALIASES.includes(key) && (hasConfigFile.value || AT_ONCE.includes(key)),
+        restart: !AT_ONCE.includes(key),
       };
     });
 });
@@ -137,14 +137,14 @@ async function doImport() {
   }
   try {
     const connections = hasConnections.value && withConnections.value;
-    await importConfig(importDraft.text, connections);
+    const { warnings } = await importConfig(importDraft.text, connections);
     importMsg.value = {
       kind: "ok",
       text:
-        importKind.value === "json"
-          ? "Imported. The channels apply now; the other settings after a restart. Passphrases the document does not carry were kept." +
+        (importKind.value === "json"
+          ? "Imported. The channels apply now, the settings marked RESTART after a restart. Passphrases the document does not carry were kept." +
             (connections ? " The NMOS connections were set." : "")
-          : "Imported. The settings apply after a restart (LOG_LEVEL at once).",
+          : "Imported. The settings marked RESTART apply after a restart.") + (warnings ? ` Not applied: ${warnings.join("; ")}.` : ""),
     };
     importDraft.text = "";
     withConnections.value = false;
@@ -161,11 +161,11 @@ const seed = computed(() => live.config?.NMOS_SEED || "srtgw");
     <h3>Configuration</h3>
     <p class="note" style="margin-top: 0">
       Precedence: environment (ENV), then the configuration file (FILE), then the default. ENV settings are read-only here. Saved values go into
-      <code>{{ live.info?.config_file || "SRTGW_CONFIG_FILE" }}</code> and apply when the gateway starts again, except LOG_LEVEL, which applies at
-      once. Channels are set on the Channels and Audio tabs and apply at once.
+      <code>{{ live.info?.config_file || "SRTGW_CONFIG_FILE" }}</code> and apply when the gateway starts again where RESTART is shown, the others at
+      once. An emptied field goes back to the default. Channels are set on the Channels and Audio tabs and apply at once.
     </p>
     <div v-if="live.info && !hasConfigFile" class="warnbox">
-      SRTGW_CONFIG_FILE is not set: nothing is written to a file. Only LOG_LEVEL can be changed here; channel changes last until the gateway restarts.
+      SRTGW_CONFIG_FILE is not set: nothing is written to a file. Only the settings that apply at once can be changed here; channel changes last until the gateway restarts.
     </div>
     <div class="actions" style="margin-top: 0">
       <span class="spacer"></span>

@@ -353,15 +353,18 @@ export async function applyRoute(id) {
 export const settingsEdits = reactive({}); // key -> new value (string)
 export const importDraft = reactive({ text: "" });
 
-/** PUT /api/v1/config with the changed keys. LOG_LEVEL applies at once, the others after a restart. */
+/** The settings that apply at once, the others after a restart. */
+export const AT_ONCE = ["LOG_LEVEL", "SRT_PEER_URL_HOST", "WIDGET_FRAME_ANCESTORS"];
+
+/** PUT /api/v1/config with the changed keys. An emptied field goes back to the default. */
 export async function saveSettings() {
   const keys = Object.keys(settingsEdits);
-  const result = await act(() => api.put("/api/v1/config", { ...settingsEdits }));
+  const result = await act(() => api.put("/api/v1/config", Object.fromEntries(keys.map((k) => [k, settingsEdits[k].trim() === "" ? null : settingsEdits[k]]))));
   if (result) {
     live.config = result;
     for (const key of keys) delete settingsEdits[key];
-    const later = keys.filter((k) => k !== "LOG_LEVEL");
-    live.notice = `Saved ${keys.join(", ")}.${later.length ? " Restart the gateway to apply " + later.join(", ") + "." : ""}`;
+    const later = keys.filter((k) => !AT_ONCE.includes(k));
+    live.notice = `Saved ${keys.join(", ")}.${later.length ? " Restart the gateway to apply " + later.join(", ") + "." : ""}${result.warnings ? ` Not applied: ${result.warnings.join("; ")}.` : ""}`;
   }
   return result;
 }

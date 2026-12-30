@@ -36,6 +36,23 @@ std::vector<std::string> parts(std::string const& path)
     }
     return out;
 }
+
+// The answer with what was not done, if there is any.
+std::string withWarnings(std::string const& body, std::vector<std::string> const& warnings)
+{
+    if (warnings.empty())
+    {
+        return body;
+    }
+    std::string error;
+    auto document = json::parse(body, &error);
+    document.get<picojson::object>()["warnings"] = json::stringList(warnings);
+    for (auto const& warning : warnings)
+    {
+        log::warn("config_not_applied", {{"detail", warning}});
+    }
+    return document.serialize();
+}
 } // namespace
 
 Api::Api(ConfigStore& store, ChannelManager& channels, std::function<std::string()> nmosSummary, std::function<bool()> nmosRegistered,
@@ -146,19 +163,21 @@ HttpResponse Api::handle(HttpRequest const& request) const
                         return text(400, "{\"error\":\"invalid json\"}");
                     }
                     std::map<std::string, std::string> values;
+                    std::set<std::string> resets;
                     for (auto const& key : globalKeys())
                     {
                         if (json::has(root, key))
                         {
                             values[key] = json::fieldString(root, key, "");
                         }
+                        else if (root.contains(key))
+                        {
+                            resets.insert(key); // null
+                        }
                     }
-                    store_.replaceGlobals(values);
-                    if (values.count("LOG_LEVEL") != 0)
-                    {
-                        log::setLevel(store_.config().logLevel);
-                    }
-                    return text(200, configToJson(store_.snapshot(), false));
+                    auto const warnings = store_.replaceGlobals(values, resets);
+                    log::setLevel(store_.config().logLevel);
+                    return text(200, withWarnings(configToJson(store_.snapshot(), false), warnings));
                 }
             }
             if (path.size() == 4 && path[2] == "config" && path[3] == "export" && request.method == "GET")
@@ -183,19 +202,20 @@ HttpResponse Api::handle(HttpRequest const& request) const
                 {
                     return text(400, "{\"error\":\"" + log::jsonEscape(wrong) + "\"}");
                 }
+                std::vector<std::string> warnings;
                 if (!request.body.empty() && request.body.front() != '{' && request.body.front() != '[')
                 {
-                    store_.importEnv(request.body);
+                    warnings = store_.importEnv(request.body);
                 }
                 else
                 {
-                    store_.importJson(request.body);
+                    warnings = store_.importJson(request.body);
                 }
                 if (connections)
                 {
                     channels_.setConnections(document);
                 }
-                return text(200, configToJson(store_.snapshot(), false));
+                return text(200, withWarnings(configToJson(store_.snapshot(), false), warnings));
             }
             if (path.size() == 3 && path[2] == "channels" && request.method == "GET")
             {

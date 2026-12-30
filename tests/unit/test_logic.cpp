@@ -261,9 +261,168 @@ TEST_CASE("an address that was found on the host is not saved, a set one is")
     CHECK(saved("LOG_LEVEL") == "warn");
     CHECK(saved("NMOS_HOST_ADDRESS") == "none");
     CHECK(saved("SRTGW_PUBLIC_IP") == "none");
+    store.importEnv(configToEnv(store.config()));
+    CHECK(saved("NMOS_HOST_ADDRESS") == "none");
     store.replaceGlobals({{"NMOS_HOST_ADDRESS", "10.1.2.3"}});
     CHECK(saved("NMOS_HOST_ADDRESS") == "10.1.2.3");
     std::filesystem::remove(path);
+}
+
+namespace
+{
+// A store with its file in a directory of its own, and what a start with that file gives.
+struct SavedStore
+{
+    std::string dir = (std::filesystem::temp_directory_path() / ("srtgw-settings-" + std::to_string(::getpid()))).string();
+    std::string path = dir + "/config.json";
+    explicit SavedStore(std::string const& text = "")
+    {
+        std::filesystem::create_directories(dir);
+        if (!text.empty())
+        {
+            std::ofstream(path) << text;
+        }
+    }
+    ~SavedStore() { std::filesystem::remove_all(dir); }
+    LoadedConfig start(std::map<std::string, std::string> env = {}) const
+    {
+        env.insert({"NMOS_HOST_ADDRESS", "10.1.2.3"});
+        std::map<std::string, std::string> globals;
+        std::string channels;
+        readConfigFile(path, &globals, &channels);
+        auto loaded = loadFromSources(globals, channels, env);
+        loaded.config.configFile = path;
+        return loaded;
+    }
+    std::string saved(std::string const& key) const
+    {
+        std::ifstream in(path);
+        std::stringstream text;
+        text << in.rdbuf();
+        return json::fieldString(json::parse(text.str(), nullptr), key, "none");
+    }
+};
+
+// As 1.7.0 wrote it after any change: every setting, set or not.
+char const* const kFileOf170 = R"({"DECODER":"auto","ENCODER":"cpu","HOST_ID":"node-a","LOG_LEVEL":"info","MXL_CLEANUP_ON_EXIT":false,
+"MXL_DOMAIN_SCAN_PATH":"/Volumes/mxl","MXL_HISTORY_DURATION_MS":500,"MXL_OUTPUT_DOMAIN_DIR":"/Volumes/mxl/srtgw-5a5a5a5a",
+"MXL_OUTPUT_DOMAIN_ID":"5a5a5a5a-0000-4000-8000-000000000001","NMOS_DNS_SD":false,"NMOS_HOST_ADDRESS":"192.0.2.7","NMOS_LABEL":"Label",
+"NMOS_PORT":3272,"NMOS_QUERY_ADDRESS":"192.0.2.10","NMOS_QUERY_PORT":3211,"NMOS_REGISTRY_ADDRESS":"192.0.2.10","NMOS_REGISTRY_PORT":3210,
+"NMOS_SEED":"node-a-srtgw","NMOS_TAGS":"","SHUTDOWN_TIMEOUT_S":10,"SRTGW_HISTORY_DURATION_NS":500000000,"SRTGW_PUBLIC_IP":"192.0.2.7",
+"SRT_PEER_URL_HOST":"","SRT_PORT_RANGE":"9000-9099","STATE_DIR":"/config","WEB_PORT":8120,"WIDGET_FRAME_ANCESTORS":"'self'",
+"channels":[{"id":"a","label":"A","srt":{"local_port":9001}}],"origin":{"DECODER":"default"},"restart_required":true})";
+} // namespace
+
+TEST_CASE("a file written by 1.7.0 means the same, before and after a save")
+{
+    SavedStore files(kFileOf170);
+    auto const same = [](Config const& config) {
+        CHECK(config.hostId == "node-a");
+        CHECK(config.encoder == "cpu");
+        CHECK(config.nmosSeed == "node-a-srtgw");
+        CHECK(config.nmosLabel == "Label");
+        CHECK(config.mxlOutputDomainId == "5a5a5a5a-0000-4000-8000-000000000001");
+        CHECK(config.mxlOutputDomainDir == "/Volumes/mxl/srtgw-5a5a5a5a");
+        CHECK(config.nmosRegistryAddress == "192.0.2.10");
+        CHECK(config.nmosRegistryPort == 3210);
+        CHECK(config.nmosQueryAddress == "192.0.2.10");
+        CHECK(config.nmosQueryPort == 3211);
+        CHECK(config.hostAddress == "10.1.2.3");
+        CHECK(config.historyDurationNs == 500000000);
+        REQUIRE(config.channels.size() == 1);
+        CHECK(config.channels[0].srt.localPort == 9001);
+    };
+    ConfigStore store(files.start());
+    same(store.config());
+    store.upsertChannel(R"({"id":"a","label":"A"})");
+    same(store.config());
+    same(files.start().config);
+    // The address of the environment is not saved; the file keeps the one it had.
+    CHECK(files.saved("NMOS_HOST_ADDRESS") == "192.0.2.7");
+}
+
+TEST_CASE("settings that follow another one follow it, set ones stay")
+{
+    for (std::string const& text : {std::string(kFileOf170), std::string("{}")})
+    {
+        SavedStore files(text);
+        ConfigStore store(files.start());
+        store.replaceGlobals({{"NMOS_REGISTRY_ADDRESS", "192.0.2.20"}, {"NMOS_REGISTRY_PORT", "4000"}, {"MXL_DOMAIN_SCAN_PATH", "/mnt/mxl"}});
+        auto const id = store.config().mxlOutputDomainId;
+        for (auto const& config : {store.config(), files.start().config})
+        {
+            CHECK(config.nmosQueryAddress == "192.0.2.20");
+            CHECK(config.nmosQueryPort == 4001);
+            CHECK(config.mxlOutputDomainDir == "/mnt/mxl/srtgw-" + id.substr(0, 8));
+            CHECK(config.mxlOutputDomainId == id);
+        }
+    }
+    SavedStore files("{}");
+    ConfigStore store(files.start());
+    store.replaceGlobals({{"NMOS_QUERY_ADDRESS", "192.0.2.30"}, {"NMOS_QUERY_PORT", "5000"}, {"MXL_OUTPUT_DOMAIN_DIR", "/srv/out"}});
+    store.replaceGlobals({{"NMOS_REGISTRY_ADDRESS", "192.0.2.20"}, {"NMOS_REGISTRY_PORT", "4000"}, {"MXL_DOMAIN_SCAN_PATH", "/mnt/mxl"}});
+    auto const config = files.start().config;
+    CHECK(config.nmosQueryAddress == "192.0.2.30");
+    CHECK(config.nmosQueryPort == 5000);
+    CHECK(config.mxlOutputDomainDir == "/srv/out");
+}
+
+TEST_CASE("a value of the environment does not get into the file")
+{
+    SavedStore files(R"({"NMOS_LABEL":"from file"})");
+    std::map<std::string, std::string> const env = {
+        {"NMOS_LABEL", "from env"}, {"WEB_PORT", "8300"}, {"SRTGW_HISTORY_DURATION_NS", "200000000"}, {"LOG_LEVEL", "warn"}};
+    ConfigStore store(files.start(env));
+    store.replaceGlobals({{"DECODER", "cpu"}});
+    store.upsertChannel(R"({"id":"a"})");
+    CHECK(store.config().nmosLabel == "from env");
+    CHECK(store.config().webPort == 8300);
+    auto const without = files.start().config;
+    CHECK(without.nmosLabel == "from file");
+    CHECK(without.webPort == 8120);
+    CHECK(without.historyDurationNs == 1000000000);
+    CHECK(without.logLevel == "info");
+    CHECK(without.decoder == "cpu");
+    CHECK(files.saved("SRTGW_PUBLIC_IP") == "none");
+
+    // A change of one is said to have no effect, and is not kept for later either.
+    CHECK(store.replaceGlobals({{"WEB_PORT", "8400"}, {"NMOS_LABEL", "from env"}}) ==
+          std::vector<std::string>{"WEB_PORT is set by the environment: not changed"});
+    CHECK(store.importJson(R"({"WEB_PORT":8400,"DECODER":"cpu"})") == std::vector<std::string>{"WEB_PORT is set by the environment: not changed"});
+    CHECK(files.start().config.webPort == 8120);
+    CHECK(files.start().config.nmosLabel == "from file");
+}
+
+TEST_CASE("a setting can be reset to its default")
+{
+    SavedStore files(kFileOf170);
+    ConfigStore store(files.start());
+    store.replaceGlobals({{"NMOS_QUERY_PORT", "5000"}});
+    CHECK(files.start().config.nmosQueryPort == 5000);
+    store.replaceGlobals({}, {"NMOS_QUERY_PORT", "NMOS_LABEL", "MXL_HISTORY_DURATION_MS", "ENCODER"});
+    for (auto const& config : {store.config(), files.start().config})
+    {
+        CHECK(config.nmosQueryPort == 3211);
+        CHECK(config.nmosLabel == "");
+        CHECK(config.historyDurationNs == 1000000000);
+        CHECK(config.encoder == "auto");
+        CHECK(config.nmosSeed == "node-a-srtgw");
+    }
+}
+
+TEST_CASE("only a changed setting that is read at the start needs a restart")
+{
+    auto const load = [] { return loadFromSources({}, "[]", {{"NMOS_HOST_ADDRESS", "10.1.2.3"}}); };
+    ConfigStore store(load());
+    store.replaceGlobals({{"LOG_LEVEL", "debug"}, {"SRT_PEER_URL_HOST", "edge.example"}, {"WIDGET_FRAME_ANCESTORS", "'none'"}, {"WEB_PORT", "8120"}});
+    CHECK_FALSE(store.snapshot().restartRequired);
+    store.importJson(configToJson(store.snapshot(), true));
+    CHECK_FALSE(store.snapshot().restartRequired);
+    store.importJson(R"({"WEB_PORT":8300})");
+    CHECK(store.snapshot().restartRequired);
+    // It stays until the restart.
+    store.replaceGlobals({{"LOG_LEVEL", "info"}});
+    CHECK(store.snapshot().restartRequired);
 }
 
 TEST_CASE("the rate of an egress")

@@ -146,59 +146,43 @@ bool ConfigStore::removeChannel(std::string const& id)
     return true;
 }
 
-void ConfigStore::replaceGlobals(std::map<std::string, std::string> const& values)
+std::vector<std::string> ConfigStore::replaceGlobals(std::map<std::string, std::string> const& values, std::set<std::string> const& resets)
 {
     std::lock_guard const change{changeMutex_};
     auto const now = snapshot();
-    std::map<std::string, std::string> fileValues = {
-        {"HOST_ID", now.config.hostId},
-        {"MXL_DOMAIN_SCAN_PATH", now.config.mxlDomainScanPath},
-        {"MXL_OUTPUT_DOMAIN_DIR", now.config.mxlOutputDomainDir},
-        {"MXL_OUTPUT_DOMAIN_ID", now.config.mxlOutputDomainId},
-        {"DECODER", now.config.decoder},
-        {"ENCODER", now.config.encoder},
-        {"SRT_PORT_RANGE", std::to_string(now.config.srtPortMin) + "-" + std::to_string(now.config.srtPortMax)},
-        {"NMOS_REGISTRY_ADDRESS", now.config.nmosRegistryAddress},
-        {"NMOS_REGISTRY_PORT", std::to_string(now.config.nmosRegistryPort)},
-        {"NMOS_QUERY_ADDRESS", now.config.nmosQueryAddress},
-        {"NMOS_QUERY_PORT", std::to_string(now.config.nmosQueryPort)},
-        {"NMOS_DNS_SD", now.config.nmosDnsSd ? "true" : "false"},
-        {"NMOS_PORT", std::to_string(now.config.nmosPort)},
-        {"NMOS_SEED", now.config.nmosSeed},
-        {"NMOS_LABEL", now.config.nmosLabel},
-        {"NMOS_TAGS", now.config.nmosTagsJson},
-        {"WEB_PORT", std::to_string(now.config.webPort)},
-        {"WIDGET_FRAME_ANCESTORS", now.config.widgetFrameAncestors},
-        {"LOG_LEVEL", now.config.logLevel},
-        {"NMOS_HOST_ADDRESS", now.config.hostAddress},
-        {"SRTGW_PUBLIC_IP", now.config.hostAddress},
-        {"SRT_PEER_URL_HOST", now.config.peerUrlHost},
-        {"MXL_HISTORY_DURATION_MS", std::to_string(now.config.historyDurationNs / 1000000)},
-        {"SRTGW_HISTORY_DURATION_NS", std::to_string(now.config.historyDurationNs)},
-        {"STATE_DIR", now.config.stateDir},
-        {"SHUTDOWN_TIMEOUT_S", std::to_string(now.config.shutdownTimeoutS)},
-        {"MXL_CLEANUP_ON_EXIT", now.config.cleanupOnExit ? "true" : "false"},
-    };
-    // Only a changed value needs a restart, and only once the change is accepted.
-    bool restart = now.restartRequired;
+    std::vector<std::string> warnings;
+    auto current = globalValues(now.config);
+    auto fileValues = savedValues(now);
     for (auto const& key : globalKeys())
     {
         auto const it = values.find(key);
-        if (it != values.end())
+        bool const reset = resets.count(key) != 0;
+        if (it == values.end() && !reset)
         {
-            if (isRestartKey(key) && it->second != fileValues[key])
-            {
-                restart = true;
-            }
-            fileValues[key] = it->second;
+            continue;
         }
-    }
-    for (char const* key : {"NMOS_HOST_ADDRESS", "SRTGW_PUBLIC_IP"})
-    {
-        // Not set by anybody, and not by this change: stays the address found on this host.
-        if (now.origin.at("NMOS_HOST_ADDRESS") == ValueOrigin::Default && fileValues[key] == now.config.hostAddress)
+        if (now.origin.at(mainName(key)) == ValueOrigin::Env)
         {
-            fileValues.erase(key);
+            // An import of the own export has every setting: only a real change is worth a word.
+            if (key != "LOG_LEVEL" && (reset || current[key] != it->second))
+            {
+                warnings.push_back(key + " is set by the environment: not changed");
+            }
+            continue;
+        }
+        if (!reset && mainName(key) == "NMOS_HOST_ADDRESS" && now.origin.at("NMOS_HOST_ADDRESS") == ValueOrigin::Default && it->second == current[key])
+        {
+            // The address found on this host, from the own export: still not set by anybody.
+            continue;
+        }
+        if (reset)
+        {
+            // With its other names.
+            std::erase_if(fileValues, [&](auto const& item) { return mainName(item.first) == mainName(key); });
+        }
+        else
+        {
+            fileValues[key] = it->second;
         }
     }
     std::string channels = "[";
@@ -215,7 +199,6 @@ void ConfigStore::replaceGlobals(std::map<std::string, std::string> const& value
     channels += "]";
     auto reloaded = loadFromSources(fileValues, channels, now.env);
     reloaded.config.configFile = now.config.configFile;
-    reloaded.restartRequired = restart;
     if (values.count("LOG_LEVEL") != 0)
     {
         // Also when the environment has one: applies until the restart.
@@ -224,10 +207,12 @@ void ConfigStore::replaceGlobals(std::map<std::string, std::string> const& value
         reloaded.config.logLevel = level;
         validateConfig(reloaded.config);
     }
+    reloaded.restartRequired = now.restartRequired || needsRestart(now.config, reloaded.config);
     commit(std::move(reloaded));
+    return warnings;
 }
 
-void ConfigStore::importJson(std::string const& text)
+std::vector<std::string> ConfigStore::importJson(std::string const& text)
 {
     std::map<std::string, std::string> globals;
     std::string channels;
@@ -255,6 +240,24 @@ void ConfigStore::importJson(std::string const& text)
     }
     std::lock_guard const change{changeMutex_};
     auto const now = snapshot();
+    // What the environment has is not taken from the document, not even for later.
+    std::vector<std::string> warnings;
+    auto current = globalValues(now.config);
+    std::erase_if(globals, [&](auto const& item) {
+        bool const env = now.origin.at(mainName(item.first)) == ValueOrigin::Env;
+        if (env && current[item.first] != item.second)
+        {
+            warnings.push_back(item.first + " is set by the environment: not changed");
+        }
+        return env;
+    });
+    for (auto const& item : now.file)
+    {
+        if (now.origin.at(mainName(item.first)) == ValueOrigin::Env)
+        {
+            globals.insert(item);
+        }
+    }
     if (json::has(root, "channels"))
     {
         auto sent = *json::field(root, "channels");
@@ -283,11 +286,12 @@ void ConfigStore::importJson(std::string const& text)
     auto reloaded = loadFromSources(globals, channels, now.env);
     refuseNewBadPassphrases(reloaded.config, now.config);
     reloaded.config.configFile = now.config.configFile;
-    reloaded.restartRequired = true;
+    reloaded.restartRequired = now.restartRequired || needsRestart(now.config, reloaded.config);
     commit(std::move(reloaded));
+    return warnings;
 }
 
-void ConfigStore::importEnv(std::string const& text)
+std::vector<std::string> ConfigStore::importEnv(std::string const& text)
 {
     std::map<std::string, std::string> values;
     std::istringstream in(text);
@@ -305,7 +309,7 @@ void ConfigStore::importEnv(std::string const& text)
         }
         values[line.substr(0, eq)] = line.substr(eq + 1);
     }
-    replaceGlobals(values);
+    return replaceGlobals(values);
 }
 
 void ConfigStore::save() const
@@ -330,11 +334,19 @@ void ConfigStore::write(LoadedConfig const& loaded) const
     }
     std::string error;
     auto document = json::parse(configToJson(loaded, true), &error);
-    if (loaded.origin.at("NMOS_HOST_ADDRESS") == ValueOrigin::Default)
+    auto& object = document.get<picojson::object>();
+    auto const values = savedValues(loaded);
+    for (auto const& key : globalKeys())
     {
-        // Found on this host: the next start, maybe on another one, looks again.
-        document.get<picojson::object>().erase("NMOS_HOST_ADDRESS");
-        document.get<picojson::object>().erase("SRTGW_PUBLIC_IP");
+        auto const it = values.find(key);
+        if (it == values.end())
+        {
+            object.erase(key);
+        }
+        else if (loaded.origin.at(mainName(key)) == ValueOrigin::Env)
+        {
+            object[key] = picojson::value(it->second);
+        }
     }
     if (!replaceFile(loaded.config.configFile, document.serialize() + "\n", &error))
     {
