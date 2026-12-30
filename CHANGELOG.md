@@ -2,6 +2,35 @@
 
 ## [Unreleased]
 
+### Changes to know before the update
+
+- **The retransmissions of an egress are limited**: at most `overhead` % of the stream's rate, 50 % by default. Before, `overhead` had no effect and there was no limit, so a link that was too small got the stream many times over. Measured with a stream of 17 Mbit/s on a link for 6: 59 Mbit/s before and 27 now at 120 ms latency, 322 before and 45 now at 1000 ms.
+  - **An `overhead` of 25 in an existing configuration file becomes 50, once.** 25 was the old default, saved in every channel and without effect; with it the picture would be worse than before from about 20 % loss. Other values stay and now count. The log names the channels (`overhead_moved`). The same happens in an import of an older export.
+  - The file and the export now have `"file_version": 2`. With it nothing is moved, so a 25 that you set later stays. If you write the file yourself and want 25, add this line. A file that cannot be written is moved in memory at every start. Channels in `SRTGW_CHANNELS_JSON` are not touched. 1.7.0 can still read the file.
+  - For a link that loses 30 %, set 100 (channel, SRT, Packets).
+  - `max_bandwidth` works as before and is then the only limit. It limits stream and retransmissions together.
+  - How to see that the limit is reached: `mxl_srt_gateway_srt_buffer_ms` of the egress goes up to the channel's latency, with a long latency `srt_pkt_drop_total` goes up too, and the far end drops packets.
+- **Loss, drop and buffer of an egress are now the sender's.** `srt_pkt_loss_total`, `srt_pkt_drop_total` and `srt_buffer_ms`, the status and the UI always showed 0 for an egress. An alert on these metrics can now fire for an egress too.
+- **`null` in `PUT /api/v1/config` resets a setting to its default.** Before it was ignored.
+- **A change that cannot be saved does not apply any more.** It got 400 before too, but was active until the restart.
+- **A changed registry or scan path now takes `NMOS_QUERY_ADDRESS`, `NMOS_QUERY_PORT` and `MXL_OUTPUT_DOMAIN_DIR` with it**, unless they are set to something else. Before, the first save fixed them. A configuration file of 1.7.0 means the same at the start.
+
+### Fixed
+
+- Values of the environment are no longer written into the configuration file, where they stayed after the variable was removed. What an older version wrote there stays until it is changed.
+- `POST /api/v1/config/import` applies `LOG_LEVEL` at once.
+- `restart_required` is set only when a setting that needs a restart really changed, also after an import. `SRT_PEER_URL_HOST` and `WIDGET_FRAME_ANCESTORS` apply at once and do not need one.
+- The first bytes of a new SRT connection no longer go to the demuxer of the old one. The first picture was lost with them, so a source with few IDR pictures came back late.
+
+### New
+
+- Keys that are not known and settings that the environment has are named in `warnings` in the answer to a change of the settings, an import or a channel, and in the log (`config_not_applied`). They are ignored as before.
+- An emptied field on the Settings page goes back to the default.
+- libsrt in the image is built with `ENABLE_MAXREXMITBW`; its version is the same.
+- Tests `settings.sh` and `srt_limits.sh` in `tests/integration/`.
+
+Some of these points were found while reading a public fork of this project.
+
 ## 1.7.0 (2026-12-29)
 
 A controller can now switch a sender off and on, wrong settings end the start instead of being ignored, and `/livez` sees a media thread that hangs.

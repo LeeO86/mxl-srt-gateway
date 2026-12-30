@@ -20,4 +20,4 @@ docker run --rm --entrypoint cat <image> /usr/share/doc/mxl-srt-gateway/THIRD_PA
 ```
 
 Only in this repository, not in the image: doctest (MIT, `third_party/doctest`), for the
-unit tests. The libsrt that CI takes from Ubuntu is built with GnuTLS and is also MPL-2.0.
+unit tests.

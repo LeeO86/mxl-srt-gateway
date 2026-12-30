@@ -45,13 +45,15 @@ Config ConfigStore::config() const
 
 void ConfigStore::setRestartRequired(bool value)
 {
+    std::lock_guard const change{changeMutex_};
     std::lock_guard const lock{mutex_};
     loaded_.restartRequired = value;
 }
 
 ChannelConfig ConfigStore::upsertChannel(std::string const& jsonText)
 {
-    std::unique_lock lock{mutex_};
+    std::lock_guard const change{changeMutex_};
+    auto loaded = snapshot();
     std::string error;
     auto const root = json::parse(jsonText, &error);
     if (!error.empty())
@@ -62,7 +64,7 @@ ChannelConfig ConfigStore::upsertChannel(std::string const& jsonText)
     ChannelConfig const* previous = nullptr;
     if (!id.empty())
     {
-        for (auto const& channel : loaded_.config.channels)
+        for (auto const& channel : loaded.config.channels)
         {
             if (channel.id == id)
             {
@@ -79,7 +81,7 @@ ChannelConfig ConfigStore::upsertChannel(std::string const& jsonText)
         {
             auto const candidate = "ch" + std::to_string(n++);
             bool used = false;
-            for (auto const& channel : loaded_.config.channels)
+            for (auto const& channel : loaded.config.channels)
             {
                 if (channel.id == candidate)
                 {
@@ -100,14 +102,14 @@ ChannelConfig ConfigStore::upsertChannel(std::string const& jsonText)
     }
     if (updated.srt.mode != "caller" && updated.srt.localPort == 0)
     {
-        auto const assigned = assignListenerPort(loaded_.config, updated);
+        auto const assigned = assignListenerPort(loaded.config, updated);
         if (assigned.empty())
         {
             throw ConfigError("no free port in SRT_PORT_RANGE");
         }
         updated.srt.localPort = std::stoi(assigned);
     }
-    auto next = loaded_.config;
+    auto next = loaded.config;
     bool replaced = false;
     for (auto& channel : next.channels)
     {
@@ -123,85 +125,69 @@ ChannelConfig ConfigStore::upsertChannel(std::string const& jsonText)
         next.channels.push_back(updated);
     }
     validateConfig(next);
-    refuseNewBadPassphrases(next, loaded_.config);
-    loaded_.config = std::move(next);
-    lock.unlock();
-    save();
+    refuseNewBadPassphrases(next, loaded.config);
+    loaded.config = std::move(next);
+    commit(std::move(loaded));
     return updated;
 }
 
 bool ConfigStore::removeChannel(std::string const& id)
 {
-    std::unique_lock lock{mutex_};
-    auto& channels = loaded_.config.channels;
+    std::lock_guard const change{changeMutex_};
+    auto loaded = snapshot();
+    auto& channels = loaded.config.channels;
     auto const before = channels.size();
     channels.erase(std::remove_if(channels.begin(), channels.end(), [&](ChannelConfig const& channel) { return channel.id == id; }), channels.end());
     if (channels.size() == before)
     {
         return false;
     }
-    lock.unlock();
-    save();
+    commit(std::move(loaded));
     return true;
 }
 
-void ConfigStore::replaceGlobals(std::map<std::string, std::string> const& values)
+std::vector<std::string> ConfigStore::replaceGlobals(std::map<std::string, std::string> const& values, std::set<std::string> const& resets)
 {
-    std::unique_lock lock{mutex_};
-    std::map<std::string, std::string> fileValues = {
-        {"HOST_ID", loaded_.config.hostId},
-        {"MXL_DOMAIN_SCAN_PATH", loaded_.config.mxlDomainScanPath},
-        {"MXL_OUTPUT_DOMAIN_DIR", loaded_.config.mxlOutputDomainDir},
-        {"MXL_OUTPUT_DOMAIN_ID", loaded_.config.mxlOutputDomainId},
-        {"DECODER", loaded_.config.decoder},
-        {"ENCODER", loaded_.config.encoder},
-        {"SRT_PORT_RANGE", std::to_string(loaded_.config.srtPortMin) + "-" + std::to_string(loaded_.config.srtPortMax)},
-        {"NMOS_REGISTRY_ADDRESS", loaded_.config.nmosRegistryAddress},
-        {"NMOS_REGISTRY_PORT", std::to_string(loaded_.config.nmosRegistryPort)},
-        {"NMOS_QUERY_ADDRESS", loaded_.config.nmosQueryAddress},
-        {"NMOS_QUERY_PORT", std::to_string(loaded_.config.nmosQueryPort)},
-        {"NMOS_DNS_SD", loaded_.config.nmosDnsSd ? "true" : "false"},
-        {"NMOS_PORT", std::to_string(loaded_.config.nmosPort)},
-        {"NMOS_SEED", loaded_.config.nmosSeed},
-        {"NMOS_LABEL", loaded_.config.nmosLabel},
-        {"NMOS_TAGS", loaded_.config.nmosTagsJson},
-        {"WEB_PORT", std::to_string(loaded_.config.webPort)},
-        {"WIDGET_FRAME_ANCESTORS", loaded_.config.widgetFrameAncestors},
-        {"LOG_LEVEL", loaded_.config.logLevel},
-        {"NMOS_HOST_ADDRESS", loaded_.config.hostAddress},
-        {"SRTGW_PUBLIC_IP", loaded_.config.hostAddress},
-        {"SRT_PEER_URL_HOST", loaded_.config.peerUrlHost},
-        {"MXL_HISTORY_DURATION_MS", std::to_string(loaded_.config.historyDurationNs / 1000000)},
-        {"SRTGW_HISTORY_DURATION_NS", std::to_string(loaded_.config.historyDurationNs)},
-        {"STATE_DIR", loaded_.config.stateDir},
-        {"SHUTDOWN_TIMEOUT_S", std::to_string(loaded_.config.shutdownTimeoutS)},
-        {"MXL_CLEANUP_ON_EXIT", loaded_.config.cleanupOnExit ? "true" : "false"},
-    };
-    // Only a changed value needs a restart, and only once the change is accepted.
-    bool restart = loaded_.restartRequired;
+    std::lock_guard const change{changeMutex_};
+    auto const now = snapshot();
+    std::vector<std::string> warnings;
+    auto current = globalValues(now.config);
+    auto fileValues = savedValues(now);
     for (auto const& key : globalKeys())
     {
         auto const it = values.find(key);
-        if (it != values.end())
+        bool const reset = resets.count(key) != 0;
+        if (it == values.end() && !reset)
         {
-            if (isRestartKey(key) && it->second != fileValues[key])
-            {
-                restart = true;
-            }
-            fileValues[key] = it->second;
+            continue;
         }
-    }
-    for (char const* key : {"NMOS_HOST_ADDRESS", "SRTGW_PUBLIC_IP"})
-    {
-        // Not set by anybody, and not by this change: stays the address found on this host.
-        if (loaded_.origin["NMOS_HOST_ADDRESS"] == ValueOrigin::Default && fileValues[key] == loaded_.config.hostAddress)
+        if (now.origin.at(mainName(key)) == ValueOrigin::Env)
         {
-            fileValues.erase(key);
+            // An import of the own export has every setting: only a real change is worth a word.
+            if (key != "LOG_LEVEL" && (reset || current[key] != it->second))
+            {
+                warnings.push_back(key + " is set by the environment: not changed");
+            }
+            continue;
+        }
+        if (!reset && mainName(key) == "NMOS_HOST_ADDRESS" && now.origin.at("NMOS_HOST_ADDRESS") == ValueOrigin::Default && it->second == current[key])
+        {
+            // The address found on this host, from the own export: still not set by anybody.
+            continue;
+        }
+        if (reset)
+        {
+            // With its other names.
+            std::erase_if(fileValues, [&](auto const& item) { return mainName(item.first) == mainName(key); });
+        }
+        else
+        {
+            fileValues[key] = it->second;
         }
     }
     std::string channels = "[";
     bool first = true;
-    for (auto const& channel : loaded_.config.channels)
+    for (auto const& channel : now.config.channels)
     {
         if (!first)
         {
@@ -211,10 +197,8 @@ void ConfigStore::replaceGlobals(std::map<std::string, std::string> const& value
         channels += channelToJson(channel, true);
     }
     channels += "]";
-    auto const filePath = loaded_.config.configFile;
-    auto reloaded = loadFromSources(fileValues, channels, loaded_.env);
-    reloaded.config.configFile = filePath;
-    reloaded.restartRequired = restart;
+    auto reloaded = loadFromSources(fileValues, channels, now.env);
+    reloaded.config.configFile = now.config.configFile;
     if (values.count("LOG_LEVEL") != 0)
     {
         // Also when the environment has one: applies until the restart.
@@ -223,21 +207,22 @@ void ConfigStore::replaceGlobals(std::map<std::string, std::string> const& value
         reloaded.config.logLevel = level;
         validateConfig(reloaded.config);
     }
-    loaded_ = std::move(reloaded);
-    lock.unlock();
-    save();
+    reloaded.restartRequired = now.restartRequired || needsRestart(now.config, reloaded.config);
+    commit(std::move(reloaded));
+    return warnings;
 }
 
-void ConfigStore::importJson(std::string const& text)
+std::vector<std::string> ConfigStore::importJson(std::string const& text)
 {
     std::map<std::string, std::string> globals;
     std::string channels;
     std::string error;
-    auto const root = json::parse(text, &error);
+    auto root = json::parse(text, &error);
     if (!error.empty() || !root.is<picojson::object>())
     {
         throw ConfigError("import is not a JSON object");
     }
+    auto const moved = moveOldOverhead(root);
     for (auto const& key : globalKeys())
     {
         if (!json::has(root, key))
@@ -254,7 +239,26 @@ void ConfigStore::importJson(std::string const& text)
             globals[key] = json::fieldString(root, key, "");
         }
     }
-    std::unique_lock lock{mutex_};
+    std::lock_guard const change{changeMutex_};
+    auto const now = snapshot();
+    // What the environment has is not taken from the document, not even for later.
+    std::vector<std::string> warnings;
+    auto current = globalValues(now.config);
+    std::erase_if(globals, [&](auto const& item) {
+        bool const env = now.origin.at(mainName(item.first)) == ValueOrigin::Env;
+        if (env && current[item.first] != item.second)
+        {
+            warnings.push_back(item.first + " is set by the environment: not changed");
+        }
+        return env;
+    });
+    for (auto const& item : now.file)
+    {
+        if (now.origin.at(mainName(item.first)) == ValueOrigin::Env)
+        {
+            globals.insert(item);
+        }
+    }
     if (json::has(root, "channels"))
     {
         auto sent = *json::field(root, "channels");
@@ -266,7 +270,7 @@ void ConfigStore::importJson(std::string const& text)
         // Before the load, whose validation wants one for an internet exposure.
         for (auto& item : sent.get<picojson::array>())
         {
-            for (auto const& old : loaded_.config.channels)
+            for (auto const& old : now.config.channels)
             {
                 if (item.is<picojson::object>() && old.id == json::fieldString(item, "id", ""))
                 {
@@ -280,17 +284,16 @@ void ConfigStore::importJson(std::string const& text)
         }
         channels = sent.serialize();
     }
-    auto const filePath = loaded_.config.configFile;
-    auto reloaded = loadFromSources(globals, channels, loaded_.env);
-    refuseNewBadPassphrases(reloaded.config, loaded_.config);
-    reloaded.config.configFile = filePath;
-    reloaded.restartRequired = true;
-    loaded_ = std::move(reloaded);
-    lock.unlock();
-    save();
+    auto reloaded = loadFromSources(globals, channels, now.env);
+    refuseNewBadPassphrases(reloaded.config, now.config);
+    reloaded.config.configFile = now.config.configFile;
+    reloaded.restartRequired = now.restartRequired || needsRestart(now.config, reloaded.config);
+    commit(std::move(reloaded));
+    logMovedOverhead(moved);
+    return warnings;
 }
 
-void ConfigStore::importEnv(std::string const& text)
+std::vector<std::string> ConfigStore::importEnv(std::string const& text)
 {
     std::map<std::string, std::string> values;
     std::istringstream in(text);
@@ -308,29 +311,55 @@ void ConfigStore::importEnv(std::string const& text)
         }
         values[line.substr(0, eq)] = line.substr(eq + 1);
     }
-    replaceGlobals(values);
+    auto warnings = replaceGlobals(values);
+    auto const keys = globalKeys();
+    for (auto const& item : values)
+    {
+        if (std::find(keys.begin(), keys.end(), item.first) == keys.end())
+        {
+            warnings.push_back("unknown key " + item.first + ": ignored");
+        }
+    }
+    return warnings;
 }
 
 void ConfigStore::save() const
 {
-    // A volume can hang here for long, and media threads read the config: so not under mutex_. The
-    // text is taken when it is this save's turn, so the last one on the disk is the newest.
-    std::lock_guard const fileLock{fileMutex_};
-    auto const loaded = snapshot();
+    std::lock_guard const change{changeMutex_};
+    write(snapshot());
+}
+
+void ConfigStore::commit(LoadedConfig next)
+{
+    // A volume can hang here for long, and media threads read the config: so not under mutex_.
+    write(next);
+    std::lock_guard const lock{mutex_};
+    loaded_ = std::move(next);
+}
+
+void ConfigStore::write(LoadedConfig const& loaded) const
+{
     if (loaded.config.configFile.empty())
     {
         return;
     }
     std::string error;
-    auto saved = json::parse(configToJson(loaded, true), &error);
-    if (loaded.origin.at("NMOS_HOST_ADDRESS") == ValueOrigin::Default)
+    auto document = json::parse(configToJson(loaded, true), &error);
+    auto& object = document.get<picojson::object>();
+    auto const values = savedValues(loaded);
+    for (auto const& key : globalKeys())
     {
-        // Found on this host: the next start, maybe on another one, looks again.
-        saved.get<picojson::object>().erase("NMOS_HOST_ADDRESS");
-        saved.get<picojson::object>().erase("SRTGW_PUBLIC_IP");
+        auto const it = values.find(key);
+        if (it == values.end())
+        {
+            object.erase(key);
+        }
+        else if (loaded.origin.at(mainName(key)) == ValueOrigin::Env)
+        {
+            object[key] = picojson::value(it->second);
+        }
     }
-    auto const text = saved.serialize();
-    if (!replaceFile(loaded.config.configFile, text + "\n", &error))
+    if (!replaceFile(loaded.config.configFile, document.serialize() + "\n", &error))
     {
         throw ConfigError(error);
     }

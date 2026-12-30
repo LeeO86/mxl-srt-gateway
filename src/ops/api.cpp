@@ -36,6 +36,28 @@ std::vector<std::string> parts(std::string const& path)
     }
     return out;
 }
+
+// The answer with what was not done, if there is any: a key of a newer version or a typing error is
+// accepted as before, but no longer without a word.
+std::string withWarnings(std::string const& body, std::vector<std::string> warnings, std::vector<std::string> const& unknown)
+{
+    for (auto const& key : unknown)
+    {
+        warnings.push_back("unknown key " + key + ": ignored");
+    }
+    if (warnings.empty())
+    {
+        return body;
+    }
+    std::string error;
+    auto document = json::parse(body, &error);
+    document.get<picojson::object>()["warnings"] = json::stringList(warnings);
+    for (auto const& warning : warnings)
+    {
+        log::warn("config_not_applied", {{"detail", warning}});
+    }
+    return document.serialize();
+}
 } // namespace
 
 Api::Api(ConfigStore& store, ChannelManager& channels, std::function<std::string()> nmosSummary, std::function<bool()> nmosRegistered,
@@ -146,19 +168,21 @@ HttpResponse Api::handle(HttpRequest const& request) const
                         return text(400, "{\"error\":\"invalid json\"}");
                     }
                     std::map<std::string, std::string> values;
+                    std::set<std::string> resets;
                     for (auto const& key : globalKeys())
                     {
                         if (json::has(root, key))
                         {
                             values[key] = json::fieldString(root, key, "");
                         }
+                        else if (root.contains(key))
+                        {
+                            resets.insert(key); // null
+                        }
                     }
-                    store_.replaceGlobals(values);
-                    if (values.count("LOG_LEVEL") != 0)
-                    {
-                        log::setLevel(store_.config().logLevel);
-                    }
-                    return text(200, configToJson(store_.snapshot(), false));
+                    auto const warnings = store_.replaceGlobals(values, resets);
+                    log::setLevel(store_.config().logLevel);
+                    return text(200, withWarnings(configToJson(store_.snapshot(), false), warnings, unknownConfigKeys(request.body)));
                 }
             }
             if (path.size() == 4 && path[2] == "config" && path[3] == "export" && request.method == "GET")
@@ -183,19 +207,23 @@ HttpResponse Api::handle(HttpRequest const& request) const
                 {
                     return text(400, "{\"error\":\"" + log::jsonEscape(wrong) + "\"}");
                 }
+                std::vector<std::string> warnings;
+                std::vector<std::string> unknown;
                 if (!request.body.empty() && request.body.front() != '{' && request.body.front() != '[')
                 {
-                    store_.importEnv(request.body);
+                    warnings = store_.importEnv(request.body);
                 }
                 else
                 {
-                    store_.importJson(request.body);
+                    warnings = store_.importJson(request.body);
+                    unknown = unknownConfigKeys(request.body);
                 }
+                log::setLevel(store_.config().logLevel);
                 if (connections)
                 {
                     channels_.setConnections(document);
                 }
-                return text(200, configToJson(store_.snapshot(), false));
+                return text(200, withWarnings(configToJson(store_.snapshot(), false), warnings, unknown));
             }
             if (path.size() == 3 && path[2] == "channels" && request.method == "GET")
             {
@@ -217,7 +245,7 @@ HttpResponse Api::handle(HttpRequest const& request) const
             if (path.size() == 3 && path[2] == "channels" && request.method == "POST")
             {
                 auto const channel = store_.upsertChannel(request.body);
-                return text(200, channelToJson(channel, false));
+                return text(200, withWarnings(channelToJson(channel, false), {}, unknownChannelKeys(request.body)));
             }
             if (path.size() >= 4 && path[2] == "channels")
             {
@@ -244,7 +272,7 @@ HttpResponse Api::handle(HttpRequest const& request) const
                         body = root.serialize();
                     }
                     auto const channel = store_.upsertChannel(body);
-                    return text(200, channelToJson(channel, false));
+                    return text(200, withWarnings(channelToJson(channel, false), {}, unknownChannelKeys(body)));
                 }
                 if (path.size() == 4 && request.method == "DELETE")
                 {

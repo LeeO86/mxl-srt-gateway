@@ -3,6 +3,7 @@
 #include "media/format.hpp"
 #include "media/matrix.hpp"
 #include "srt/access.hpp"
+#include "util/jsonutil.hpp"
 
 #include <map>
 #include <set>
@@ -30,7 +31,7 @@ struct SrtEndpointConfig
     std::string streamId;
     std::vector<std::string> acceptedStreamIds;
     std::int64_t maxBandwidth = 0;
-    int overhead = 25;
+    int overhead = 50; // % of an egress's rate, for retransmissions
     int payloadSize = 1316;
     int connectTimeoutMs = 3000;
     std::vector<std::string> peerAllow;
@@ -159,6 +160,9 @@ struct LoadedConfig
     bool restartRequired = false;
     // The environment loadFromSources was given (without SRTGW_CHANNELS_JSON), so a reload keeps its precedence.
     std::map<std::string, std::string> env;
+    // The settings loadFromSources was given from the file. A setting that the environment has now
+    // stays in the file as it was.
+    std::map<std::string, std::string> file;
 };
 
 ChannelConfig defaultIngest(std::string const& id, int port);
@@ -167,7 +171,14 @@ ChannelConfig defaultEgress(std::string const& id);
 LoadedConfig loadFromSources(std::map<std::string, std::string> const& fileValues, std::string const& channelsJsonFromFile,
     std::map<std::string, std::string> const& envValues);
 std::map<std::string, std::string> environmentValues();
-void readConfigFile(std::string const& path, std::map<std::string, std::string>* globals, std::string* channelsJson);
+// The version of the saved file and the export (`file_version`); 1.7.0 and older wrote none.
+inline constexpr int kFileVersion = 2;
+// Until 1.7.0 `overhead` had no effect, and the default of then, 25, was saved in every channel. In a
+// document without `file_version` a 25 becomes the default of now. Returns the channels, "a, b".
+std::string moveOldOverhead(picojson::value& document);
+// Returns what moveOldOverhead changed.
+std::string readConfigFile(std::string const& path, std::map<std::string, std::string>* globals, std::string* channelsJson);
+void logMovedOverhead(std::string const& channels);
 
 std::string channelToJson(ChannelConfig const& channel, bool includeSecrets);
 ChannelConfig channelFromJson(std::string const& json, ChannelConfig const* previous);
@@ -176,7 +187,18 @@ std::string configToEnv(Config const& config);
 // GET /api/v1/info: versions, the node label, the announced address and the config file.
 std::string infoJson(Config const& config);
 
-bool isRestartKey(std::string const& key);
+std::map<std::string, std::string> globalValues(Config const& config);
+// A changed value of `before` that applies only after a restart.
+bool needsRestart(Config const& before, Config const& after);
+// The settings that belong in the file: not the ones the environment has, and not the ones that
+// follow another setting (the Query API, the output directory).
+std::map<std::string, std::string> savedValues(LoadedConfig const& loaded);
+// NMOS_HOST_ADDRESS and MXL_HISTORY_DURATION_MS have more names: the one the origin is kept under.
+std::string mainName(std::string const& key);
+// The keys in a document that this version does not know, as "srt.latencyms". Entries of lists are
+// not looked at.
+std::vector<std::string> unknownConfigKeys(std::string const& text);
+std::vector<std::string> unknownChannelKeys(std::string const& text);
 std::vector<std::string> globalKeys();
 void validateConfig(Config const& config);
 // The labels more than one channel has, with those channels' ids.
@@ -190,6 +212,11 @@ std::string startRefusal(ChannelConfig const& channel);
 // same one in `current`: a value of an older configuration stays, a new one is refused. Also when
 // the change would make an old one stop its channel.
 void refuseNewBadPassphrases(Config const& next, Config const& current);
+// An egress's transport stream in bit/s: the encoders' rates and 8 % for the muxer. With mux cbr the
+// stream has about this rate, with vbr at most.
+std::int64_t egressRate(EgressSettings const& egress);
+// What an egress of that rate may send again, in bytes/s. An `overhead` of 0 or less is the default.
+std::int64_t resendLimit(std::int64_t sendBps, int overhead);
 std::string assignListenerPort(Config const& config, ChannelConfig const& channel);
 
 AccessPolicy policyFor(SrtEndpointConfig const& endpoint);

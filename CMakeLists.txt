@@ -73,6 +73,8 @@ if(FFMPEG_FOUND AND SRT_FOUND)
 endif()
 
 if(SRTGW_HAVE_MEDIA)
+    # srt.h has SRTO_MAXREXMITBW only with this; libsrt must be built with -DENABLE_MAXREXMITBW=ON.
+    add_compile_definitions(ENABLE_MAXREXMITBW)
     add_library(srtgw-media STATIC
         src/srt/socket.cpp
         src/media/engine.cpp

@@ -39,7 +39,8 @@ public:
     SrtLink(SrtLink const&) = delete;
     SrtLink& operator=(SrtLink const&) = delete;
 
-    void configure(SrtEndpointConfig config, std::string channelId);
+    // `sendBps`: the rate of the stream this link sends (an egress); 0: it receives.
+    void configure(SrtEndpointConfig config, std::string channelId, std::int64_t sendBps = 0);
     bool establish(std::atomic<bool> const& stop, AttemptLimiter& limiter);
     void closeData();
     void closeAll();
@@ -73,6 +74,7 @@ private:
 
     SrtEndpointConfig config_;
     std::string channelId_;
+    std::int64_t sendBps_ = 0;
     int listenFd_ = -1;
     // The listener's epoll, for the socket's life: SRT signals a queued caller only to the epolls
     // that hold the listener when it arrives, so an epoll made later never saw a caller that came

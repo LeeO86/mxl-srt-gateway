@@ -261,9 +261,256 @@ TEST_CASE("an address that was found on the host is not saved, a set one is")
     CHECK(saved("LOG_LEVEL") == "warn");
     CHECK(saved("NMOS_HOST_ADDRESS") == "none");
     CHECK(saved("SRTGW_PUBLIC_IP") == "none");
+    store.importEnv(configToEnv(store.config()));
+    CHECK(saved("NMOS_HOST_ADDRESS") == "none");
     store.replaceGlobals({{"NMOS_HOST_ADDRESS", "10.1.2.3"}});
     CHECK(saved("NMOS_HOST_ADDRESS") == "10.1.2.3");
     std::filesystem::remove(path);
+}
+
+namespace
+{
+// A store with its file in a directory of its own, and what a start with that file gives.
+struct SavedStore
+{
+    std::string dir = (std::filesystem::temp_directory_path() / ("srtgw-settings-" + std::to_string(::getpid()))).string();
+    std::string path = dir + "/config.json";
+    explicit SavedStore(std::string const& text = "")
+    {
+        std::filesystem::create_directories(dir);
+        if (!text.empty())
+        {
+            std::ofstream(path) << text;
+        }
+    }
+    ~SavedStore() { std::filesystem::remove_all(dir); }
+    LoadedConfig start(std::map<std::string, std::string> env = {}) const
+    {
+        env.insert({"NMOS_HOST_ADDRESS", "10.1.2.3"});
+        std::map<std::string, std::string> globals;
+        std::string channels;
+        readConfigFile(path, &globals, &channels);
+        auto loaded = loadFromSources(globals, channels, env);
+        loaded.config.configFile = path;
+        return loaded;
+    }
+    std::string saved(std::string const& key) const
+    {
+        std::ifstream in(path);
+        std::stringstream text;
+        text << in.rdbuf();
+        return json::fieldString(json::parse(text.str(), nullptr), key, "none");
+    }
+};
+
+// As 1.7.0 wrote it after any change: every setting, set or not.
+char const* const kFileOf170 = R"({"DECODER":"auto","ENCODER":"cpu","HOST_ID":"node-a","LOG_LEVEL":"info","MXL_CLEANUP_ON_EXIT":false,
+"MXL_DOMAIN_SCAN_PATH":"/Volumes/mxl","MXL_HISTORY_DURATION_MS":500,"MXL_OUTPUT_DOMAIN_DIR":"/Volumes/mxl/srtgw-5a5a5a5a",
+"MXL_OUTPUT_DOMAIN_ID":"5a5a5a5a-0000-4000-8000-000000000001","NMOS_DNS_SD":false,"NMOS_HOST_ADDRESS":"192.0.2.7","NMOS_LABEL":"Label",
+"NMOS_PORT":3272,"NMOS_QUERY_ADDRESS":"192.0.2.10","NMOS_QUERY_PORT":3211,"NMOS_REGISTRY_ADDRESS":"192.0.2.10","NMOS_REGISTRY_PORT":3210,
+"NMOS_SEED":"node-a-srtgw","NMOS_TAGS":"","SHUTDOWN_TIMEOUT_S":10,"SRTGW_HISTORY_DURATION_NS":500000000,"SRTGW_PUBLIC_IP":"192.0.2.7",
+"SRT_PEER_URL_HOST":"","SRT_PORT_RANGE":"9000-9099","STATE_DIR":"/config","WEB_PORT":8120,"WIDGET_FRAME_ANCESTORS":"'self'",
+"channels":[{"id":"a","label":"A","srt":{"local_port":9001}}],"origin":{"DECODER":"default"},"restart_required":true})";
+} // namespace
+
+TEST_CASE("a file written by 1.7.0 means the same, before and after a save")
+{
+    SavedStore files(kFileOf170);
+    auto const same = [](Config const& config) {
+        CHECK(config.hostId == "node-a");
+        CHECK(config.encoder == "cpu");
+        CHECK(config.nmosSeed == "node-a-srtgw");
+        CHECK(config.nmosLabel == "Label");
+        CHECK(config.mxlOutputDomainId == "5a5a5a5a-0000-4000-8000-000000000001");
+        CHECK(config.mxlOutputDomainDir == "/Volumes/mxl/srtgw-5a5a5a5a");
+        CHECK(config.nmosRegistryAddress == "192.0.2.10");
+        CHECK(config.nmosRegistryPort == 3210);
+        CHECK(config.nmosQueryAddress == "192.0.2.10");
+        CHECK(config.nmosQueryPort == 3211);
+        CHECK(config.hostAddress == "10.1.2.3");
+        CHECK(config.historyDurationNs == 500000000);
+        REQUIRE(config.channels.size() == 1);
+        CHECK(config.channels[0].srt.localPort == 9001);
+    };
+    ConfigStore store(files.start());
+    same(store.config());
+    store.upsertChannel(R"({"id":"a","label":"A"})");
+    same(store.config());
+    same(files.start().config);
+    // The address of the environment is not saved; the file keeps the one it had.
+    CHECK(files.saved("NMOS_HOST_ADDRESS") == "192.0.2.7");
+}
+
+TEST_CASE("settings that follow another one follow it, set ones stay")
+{
+    for (std::string const& text : {std::string(kFileOf170), std::string("{}")})
+    {
+        SavedStore files(text);
+        ConfigStore store(files.start());
+        store.replaceGlobals({{"NMOS_REGISTRY_ADDRESS", "192.0.2.20"}, {"NMOS_REGISTRY_PORT", "4000"}, {"MXL_DOMAIN_SCAN_PATH", "/mnt/mxl"}});
+        auto const id = store.config().mxlOutputDomainId;
+        for (auto const& config : {store.config(), files.start().config})
+        {
+            CHECK(config.nmosQueryAddress == "192.0.2.20");
+            CHECK(config.nmosQueryPort == 4001);
+            CHECK(config.mxlOutputDomainDir == "/mnt/mxl/srtgw-" + id.substr(0, 8));
+            CHECK(config.mxlOutputDomainId == id);
+        }
+    }
+    SavedStore files("{}");
+    ConfigStore store(files.start());
+    store.replaceGlobals({{"NMOS_QUERY_ADDRESS", "192.0.2.30"}, {"NMOS_QUERY_PORT", "5000"}, {"MXL_OUTPUT_DOMAIN_DIR", "/srv/out"}});
+    store.replaceGlobals({{"NMOS_REGISTRY_ADDRESS", "192.0.2.20"}, {"NMOS_REGISTRY_PORT", "4000"}, {"MXL_DOMAIN_SCAN_PATH", "/mnt/mxl"}});
+    auto const config = files.start().config;
+    CHECK(config.nmosQueryAddress == "192.0.2.30");
+    CHECK(config.nmosQueryPort == 5000);
+    CHECK(config.mxlOutputDomainDir == "/srv/out");
+}
+
+TEST_CASE("a value of the environment does not get into the file")
+{
+    SavedStore files(R"({"NMOS_LABEL":"from file"})");
+    std::map<std::string, std::string> const env = {
+        {"NMOS_LABEL", "from env"}, {"WEB_PORT", "8300"}, {"SRTGW_HISTORY_DURATION_NS", "200000000"}, {"LOG_LEVEL", "warn"}};
+    ConfigStore store(files.start(env));
+    store.replaceGlobals({{"DECODER", "cpu"}});
+    store.upsertChannel(R"({"id":"a"})");
+    CHECK(store.config().nmosLabel == "from env");
+    CHECK(store.config().webPort == 8300);
+    auto const without = files.start().config;
+    CHECK(without.nmosLabel == "from file");
+    CHECK(without.webPort == 8120);
+    CHECK(without.historyDurationNs == 1000000000);
+    CHECK(without.logLevel == "info");
+    CHECK(without.decoder == "cpu");
+    CHECK(files.saved("SRTGW_PUBLIC_IP") == "none");
+
+    // A change of one is said to have no effect, and is not kept for later either.
+    CHECK(store.replaceGlobals({{"WEB_PORT", "8400"}, {"NMOS_LABEL", "from env"}}) ==
+          std::vector<std::string>{"WEB_PORT is set by the environment: not changed"});
+    CHECK(store.importJson(R"({"WEB_PORT":8400,"DECODER":"cpu"})") == std::vector<std::string>{"WEB_PORT is set by the environment: not changed"});
+    CHECK(files.start().config.webPort == 8120);
+    CHECK(files.start().config.nmosLabel == "from file");
+}
+
+TEST_CASE("a setting can be reset to its default")
+{
+    SavedStore files(kFileOf170);
+    ConfigStore store(files.start());
+    store.replaceGlobals({{"NMOS_QUERY_PORT", "5000"}});
+    CHECK(files.start().config.nmosQueryPort == 5000);
+    store.replaceGlobals({}, {"NMOS_QUERY_PORT", "NMOS_LABEL", "MXL_HISTORY_DURATION_MS", "ENCODER"});
+    for (auto const& config : {store.config(), files.start().config})
+    {
+        CHECK(config.nmosQueryPort == 3211);
+        CHECK(config.nmosLabel == "");
+        CHECK(config.historyDurationNs == 1000000000);
+        CHECK(config.encoder == "auto");
+        CHECK(config.nmosSeed == "node-a-srtgw");
+    }
+}
+
+TEST_CASE("only a changed setting that is read at the start needs a restart")
+{
+    auto const load = [] { return loadFromSources({}, "[]", {{"NMOS_HOST_ADDRESS", "10.1.2.3"}}); };
+    ConfigStore store(load());
+    store.replaceGlobals({{"LOG_LEVEL", "debug"}, {"SRT_PEER_URL_HOST", "edge.example"}, {"WIDGET_FRAME_ANCESTORS", "'none'"}, {"WEB_PORT", "8120"}});
+    CHECK_FALSE(store.snapshot().restartRequired);
+    store.importJson(configToJson(store.snapshot(), true));
+    CHECK_FALSE(store.snapshot().restartRequired);
+    store.importJson(R"({"WEB_PORT":8300})");
+    CHECK(store.snapshot().restartRequired);
+    // It stays until the restart.
+    store.replaceGlobals({{"LOG_LEVEL", "info"}});
+    CHECK(store.snapshot().restartRequired);
+}
+
+TEST_CASE("keys that are not known are found, the own answers have none")
+{
+    auto const loaded = loadFromSources({}, R"([{"id":"a","srt":{"local_port":9001}},{"id":"b","direction":"egress","srt":{"mode":"listener","local_port":9002}}])", {{"NMOS_HOST_ADDRESS", "10.1.2.3"}});
+    CHECK(unknownConfigKeys(configToJson(loaded, false)).empty());
+    CHECK(unknownConfigKeys(configToJson(loaded, true)).empty());
+    CHECK(unknownConfigKeys(R"({"WEB_PORT":1,"web_port":1,"connections":{},"XYZ":null})") == std::vector<std::string>{"XYZ", "web_port"});
+    CHECK(unknownConfigKeys("[]").empty());
+    for (auto const& channel : loaded.config.channels)
+    {
+        CHECK(unknownChannelKeys(channelToJson(channel, false)).empty());
+        CHECK(unknownChannelKeys(channelToJson(channel, true)).empty());
+    }
+    CHECK(unknownChannelKeys(R"({"latency_ms":1,"srt":{"latencyms":1,"latency_ms":1,"passphrase":"x"},"egress":{"audio_preset":"stereo","bit_rate":1},"target":{"field_order":"tff"}})") ==
+          std::vector<std::string>{"egress.bit_rate", "latency_ms", "srt.latencyms"});
+    CHECK(unknownChannelKeys("not json").empty());
+}
+
+TEST_CASE("an overhead of 25 from before file_version 2 becomes the new default, once")
+{
+    std::string const channels = R"("channels":[
+        {"id":"a","direction":"egress","srt":{"mode":"listener","local_port":9001,"overhead":25},"backup":{"endpoint":{"overhead":30}}},
+        {"id":"b","direction":"egress","srt":{"mode":"listener","local_port":9002,"overhead":40},"backup":{"endpoint":{"overhead":25}}},
+        {"id":"c","direction":"egress","srt":{"mode":"listener","local_port":9003,"overhead":30}},
+        {"id":"d","srt":{"local_port":9004}},{"id":"e","srt":null,"backup":null,"direction":"ingest","enabled":false}])";
+    auto const same = [](Config const& config) {
+        REQUIRE(config.channels.size() == 5);
+        CHECK(config.channels[0].srt.overhead == 50);
+        CHECK(config.channels[0].backup.endpoint.overhead == 30);
+        CHECK(config.channels[1].srt.overhead == 40);
+        CHECK(config.channels[1].backup.endpoint.overhead == 50);
+        CHECK(config.channels[2].srt.overhead == 30);
+    };
+    auto const file = "{" + channels + "}";
+    SavedStore files(file);
+    std::map<std::string, std::string> globals;
+    std::string text;
+    CHECK(readConfigFile(files.path, &globals, &text) == "a, b");
+    ConfigStore store(files.start());
+    same(store.config());
+    // Reading does not write: a file that cannot be written is moved again at every start.
+    CHECK(files.saved("file_version") == "none");
+    same(files.start().config);
+
+    // The next save has the marker, and a 25 set from then on stays.
+    store.upsertChannel(R"({"id":"c","srt":{"overhead":25}})");
+    CHECK(files.saved("file_version") == "2");
+    CHECK(files.start().config.channels[2].srt.overhead == 25);
+    CHECK(readConfigFile(files.path, &globals, &text) == "");
+    auto const exported = configToJson(store.snapshot(), true);
+    store.importJson(exported);
+    CHECK(store.config().channels[2].srt.overhead == 25);
+
+    // An import of an old export is moved too, one of a new document is not.
+    store.importJson(file);
+    same(store.config());
+    store.importJson(R"({"file_version":2,)" + channels + "}");
+    CHECK(store.config().channels[0].srt.overhead == 25);
+
+    // Channels of the environment are as they are set.
+    auto const env = loadFromSources({}, "", {{"NMOS_HOST_ADDRESS", "10.1.2.3"}, {"SRTGW_CHANNELS_JSON", channels.substr(channels.find('['))}});
+    CHECK(env.config.channels[0].srt.overhead == 25);
+    auto broken = json::parse(R"({"channels":[1,{"srt":3,"backup":4},{"srt":{"overhead":25}}]})", nullptr);
+    CHECK(moveOldOverhead(broken) == "?");
+}
+
+TEST_CASE("the rate of an egress")
+{
+    auto channel = channelFromJson(R"({"id":"out","direction":"egress","egress":{"bitrate":10000000,"audio_preset":"stereo"}})", nullptr);
+    REQUIRE(channel.egress.audioTracks.size() == 1);
+    channel.egress.audioTracks[0].bitrate = 256000;
+    CHECK(egressRate(channel.egress) == 11076480);
+    channel.egress.audioTracks[0].codec = "s302m";
+    channel.egress.audioTracks[0].channels = {0, 1};
+    CHECK(egressRate(channel.egress) == static_cast<std::int64_t>((10000000 + 2688000) * 1.08));
+    for (int const none : {0, -5})
+    {
+        channel.egress.bitrate = none;
+        CHECK(egressRate(channel.egress) == static_cast<std::int64_t>((15000000 + 2688000) * 1.08));
+    }
+
+    // 0 and less are the default, anything else counts as it is.
+    CHECK(resendLimit(8000000, 50) == 500000);
+    CHECK(resendLimit(8000000, 0) == 500000);
+    CHECK(resendLimit(8000000, -5) == 500000);
+    CHECK(resendLimit(8000000, 1) == 10000);
+    CHECK(resendLimit(8000000, 500) == 5000000);
 }
 
 TEST_CASE("a file is replaced as a whole or not at all")
@@ -663,14 +910,16 @@ TEST_CASE("a save that hangs on the volume does not hold the config")
     CHECK(second.wait_for(std::chrono::milliseconds(300)) == std::future_status::timeout);
     int const reader = ::open((file + ".tmp").c_str(), O_RDONLY | O_CLOEXEC);
     CHECK(first.get().find("cannot write") != std::string::npos);
-    CHECK(read.get() == 1);
+    // Not saved, so not applied: neither while it hangs nor after.
+    CHECK(read.get() == 0);
     CHECK_NOTHROW(second.get());
     ::close(reader);
-    CHECK(onDisk() == std::set<std::string>{"a", "b"});
+    CHECK(onDisk() == std::set<std::string>{"b"});
+    CHECK(store.config().channels.size() == 1);
 
     // Saves that overlap: the file has all of them at the end.
     std::vector<std::thread> threads;
-    std::set<std::string> all = {"a", "b"};
+    std::set<std::string> all = {"b"};
     for (int i = 0; i < 8; ++i)
     {
         all.insert("t" + std::to_string(i));

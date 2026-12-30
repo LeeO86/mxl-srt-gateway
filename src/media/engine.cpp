@@ -221,11 +221,17 @@ struct BytePipe
     // Counts SRT connections: a new one is a new stream (new PIDs, timestamps, format).
     std::uint64_t generation = 0;
 
-    int readSome(std::uint8_t* dst, int size, std::atomic<bool> const& stop)
+    // The bytes of connection `expected` only: -1 once another one has started. Its first bytes stay
+    // for the next demuxer, which needs the stream from its start.
+    int readSome(std::uint8_t* dst, int size, std::atomic<bool> const& stop, std::uint64_t expected)
     {
         for (int i = 0; i < 10 && !stop.load(); ++i)
         {
             std::unique_lock lock{mu};
+            if (generation != expected)
+            {
+                return -1;
+            }
             if (!bytes.empty())
             {
                 int const n = std::min(size, static_cast<int>(bytes.size()));
@@ -237,6 +243,10 @@ struct BytePipe
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
         std::lock_guard const lock{mu};
+        if (generation != expected)
+        {
+            return -1;
+        }
         if (bytes.empty())
         {
             return 0;
@@ -893,7 +903,7 @@ int readActive(void* opaque, std::uint8_t* buf, int bufSize)
             shared.restartDemux = true;
             return AVERROR_EOF;
         }
-        int const n = pipe->readSome(buf, bufSize, self->stop_);
+        int const n = pipe->readSome(buf, bufSize, self->stop_, shared.readingGeneration);
         if (n > 0)
         {
             return n;
@@ -2226,10 +2236,11 @@ void EgressPipeline::run()
     ffmpegOnce();
     SrtLink primary;
     SrtLink duplicate;
-    primary.configure(config_.srt, config_.id);
+    auto const sendBps = egressRate(config_.egress);
+    primary.configure(config_.srt, config_.id, sendBps);
     if (config_.backup.enabled)
     {
-        duplicate.configure(config_.backup.endpoint, config_.id + "/copy");
+        duplicate.configure(config_.backup.endpoint, config_.id + "/copy", sendBps);
     }
     livePrimary_ = &primary;
     liveCopy_ = &duplicate;

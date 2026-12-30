@@ -353,9 +353,136 @@ std::vector<std::string> globalKeys()
         "SRTGW_HISTORY_DURATION_NS", "SRT_PEER_URL_HOST", "STATE_DIR", "SHUTDOWN_TIMEOUT_S", "MXL_CLEANUP_ON_EXIT", "WIDGET_FRAME_ANCESTORS"};
 }
 
-bool isRestartKey(std::string const& key)
+std::map<std::string, std::string> globalValues(Config const& config)
 {
-    return key != "LOG_LEVEL";
+    return {
+        {"HOST_ID", config.hostId},
+        {"MXL_DOMAIN_SCAN_PATH", config.mxlDomainScanPath},
+        {"MXL_OUTPUT_DOMAIN_DIR", config.mxlOutputDomainDir},
+        {"MXL_OUTPUT_DOMAIN_ID", config.mxlOutputDomainId},
+        {"DECODER", config.decoder},
+        {"ENCODER", config.encoder},
+        {"SRT_PORT_RANGE", std::to_string(config.srtPortMin) + "-" + std::to_string(config.srtPortMax)},
+        {"NMOS_REGISTRY_ADDRESS", config.nmosRegistryAddress},
+        {"NMOS_REGISTRY_PORT", std::to_string(config.nmosRegistryPort)},
+        {"NMOS_QUERY_ADDRESS", config.nmosQueryAddress},
+        {"NMOS_QUERY_PORT", std::to_string(config.nmosQueryPort)},
+        {"NMOS_DNS_SD", config.nmosDnsSd ? "true" : "false"},
+        {"NMOS_PORT", std::to_string(config.nmosPort)},
+        {"NMOS_SEED", config.nmosSeed},
+        {"NMOS_LABEL", config.nmosLabel},
+        {"NMOS_TAGS", config.nmosTagsJson},
+        {"WEB_PORT", std::to_string(config.webPort)},
+        {"WIDGET_FRAME_ANCESTORS", config.widgetFrameAncestors},
+        {"LOG_LEVEL", config.logLevel},
+        {"NMOS_HOST_ADDRESS", config.hostAddress},
+        {"SRTGW_PUBLIC_IP", config.hostAddress},
+        {"SRT_PEER_URL_HOST", config.peerUrlHost},
+        {"MXL_HISTORY_DURATION_MS", std::to_string(config.historyDurationNs / 1000000)},
+        {"SRTGW_HISTORY_DURATION_NS", std::to_string(config.historyDurationNs)},
+        {"STATE_DIR", config.stateDir},
+        {"SHUTDOWN_TIMEOUT_S", std::to_string(config.shutdownTimeoutS)},
+        {"MXL_CLEANUP_ON_EXIT", config.cleanupOnExit ? "true" : "false"},
+    };
+}
+
+bool needsRestart(Config const& before, Config const& after)
+{
+    auto const old = globalValues(before);
+    auto const now = globalValues(after);
+    return std::any_of(old.begin(), old.end(), [&](auto const& item) {
+        // These are read each time they are used.
+        return !oneOf(item.first, {"LOG_LEVEL", "SRT_PEER_URL_HOST", "WIDGET_FRAME_ANCESTORS"}) && now.at(item.first) != item.second;
+    });
+}
+
+std::string mainName(std::string const& key)
+{
+    if (key == "SRTGW_PUBLIC_IP")
+    {
+        return "NMOS_HOST_ADDRESS";
+    }
+    return key == "MXL_HISTORY_DURATION_NS" || key == "SRTGW_HISTORY_DURATION_NS" ? "MXL_HISTORY_DURATION_MS" : key;
+}
+
+std::map<std::string, std::string> savedValues(LoadedConfig const& loaded)
+{
+    auto values = globalValues(loaded.config);
+    for (auto const& key : globalKeys())
+    {
+        auto const origin = loaded.origin.at(mainName(key));
+        if (origin == ValueOrigin::Env)
+        {
+            auto const old = loaded.file.find(key);
+            values.erase(key);
+            if (old != loaded.file.end())
+            {
+                values[key] = old->second;
+            }
+        }
+        else if (origin == ValueOrigin::Default &&
+                 oneOf(mainName(key), {"NMOS_HOST_ADDRESS", "NMOS_QUERY_ADDRESS", "NMOS_QUERY_PORT", "MXL_OUTPUT_DOMAIN_DIR"}))
+        {
+            // Found on this host, or made from another setting: the next start does it again. The
+            // other defaults are kept, so that no NMOS id and no domain id changes by itself.
+            values.erase(key);
+        }
+    }
+    return values;
+}
+
+namespace
+{
+void addUnknown(picojson::value const& document, picojson::value const& known, std::set<std::string> const& also, std::string const& path,
+    std::vector<std::string>* unknown)
+{
+    if (!document.is<picojson::object>() || !known.is<picojson::object>())
+    {
+        return;
+    }
+    auto const& names = known.get<picojson::object>();
+    for (auto const& item : document.get<picojson::object>())
+    {
+        auto const it = names.find(item.first);
+        if (it != names.end())
+        {
+            addUnknown(item.second, it->second, also, path + item.first + ".", unknown);
+        }
+        else if (also.count(item.first) == 0)
+        {
+            unknown->push_back(path + item.first);
+        }
+    }
+}
+} // namespace
+
+std::vector<std::string> unknownConfigKeys(std::string const& text)
+{
+    std::vector<std::string> unknown;
+    auto const document = json::parse(text, nullptr);
+    if (!document.is<picojson::object>())
+    {
+        return unknown;
+    }
+    auto const keys = globalKeys();
+    for (auto const& item : document.get<picojson::object>())
+    {
+        // The others are in the answers and the export.
+        if (std::find(keys.begin(), keys.end(), item.first) == keys.end() &&
+            !oneOf(item.first, {"channels", "file_version", "origin", "restart_required", "connections", "warnings"}))
+        {
+            unknown.push_back(item.first);
+        }
+    }
+    return unknown;
+}
+
+std::vector<std::string> unknownChannelKeys(std::string const& text)
+{
+    std::vector<std::string> unknown;
+    // The names an answer has, and the ones that only a request has.
+    addUnknown(json::parse(text, nullptr), json::parse(channelToJson(defaultEgress("x"), true), nullptr), {"audio_preset", "warnings"}, "", &unknown);
+    return unknown;
 }
 
 AccessPolicy policyFor(SrtEndpointConfig const& endpoint)
@@ -614,6 +741,25 @@ void refuseNewBadPassphrases(Config const& next, Config const& current)
     }
 }
 
+std::int64_t egressRate(EgressSettings const& egress)
+{
+    // Without a bit rate the encoder has no limit and the rate is not known: as with the default one.
+    std::int64_t bits = egress.bitrate > 0 ? egress.bitrate : EgressSettings{}.bitrate;
+    for (auto const& track : egress.audioTracks)
+    {
+        // SMPTE 302M has a fixed rate: 48000 x channels x 28 bit/s.
+        bits += track.codec == "s302m" || track.codec == "302m" ? 48000LL * 28 * static_cast<std::int64_t>(track.channels.size())
+                : track.bitrate > 0                             ? track.bitrate
+                                                                : defaultAudioBitrate(track.codec, track.layout);
+    }
+    return static_cast<std::int64_t>(static_cast<double>(bits) * 1.08);
+}
+
+std::int64_t resendLimit(std::int64_t sendBps, int overhead)
+{
+    return sendBps / 8 * (overhead > 0 ? overhead : SrtEndpointConfig{}.overhead) / 100;
+}
+
 std::string assignListenerPort(Config const& config, ChannelConfig const& channel)
 {
     if (channel.srt.mode == "caller" || channel.srt.localPort != 0)
@@ -646,6 +792,7 @@ LoadedConfig loadFromSources(std::map<std::string, std::string> const& fileValue
     loaded.env = envValues;
     // A reload keeps the channels it is given (changed through the API since the start).
     loaded.env.erase("SRTGW_CHANNELS_JSON");
+    loaded.file = fileValues;
     auto take = [&](std::string const& key, std::string const& fallback) {
         if (envValues.count(key) != 0)
         {
@@ -659,6 +806,14 @@ LoadedConfig loadFromSources(std::map<std::string, std::string> const& fileValue
         }
         loaded.origin[key] = ValueOrigin::Default;
         return fallback;
+    };
+    // A setting that follows another one. 1.7.0 wrote these into the file too: a value there that is
+    // the same as the followed one still follows.
+    auto const follows = [&](std::string const& key, bool same) {
+        if (loaded.origin[key] == ValueOrigin::File && same)
+        {
+            loaded.origin[key] = ValueOrigin::Default;
+        }
     };
 
     std::string error;
@@ -675,10 +830,12 @@ LoadedConfig loadFromSources(std::map<std::string, std::string> const& fileValue
         loaded.config.nmosQueryAddress = loaded.config.nmosRegistryAddress;
         loaded.origin["NMOS_QUERY_ADDRESS"] = ValueOrigin::Default;
     }
+    follows("NMOS_QUERY_ADDRESS", loaded.config.nmosQueryAddress == loaded.config.nmosRegistryAddress);
     auto const querySet = envValues.count("NMOS_QUERY_PORT") != 0 || fileValues.count("NMOS_QUERY_PORT") != 0;
     if (querySet)
     {
         loaded.config.nmosQueryPort = envInt({{"NMOS_QUERY_PORT", take("NMOS_QUERY_PORT", "0")}}, "NMOS_QUERY_PORT", 0, &error);
+        follows("NMOS_QUERY_PORT", loaded.config.nmosQueryPort == loaded.config.nmosRegistryPort + 1);
     }
     else
     {
@@ -808,6 +965,7 @@ LoadedConfig loadFromSources(std::map<std::string, std::string> const& fileValue
     }
     auto const dirDefault = loaded.config.mxlDomainScanPath + "/srtgw-" + shortId(loaded.config.mxlOutputDomainId);
     loaded.config.mxlOutputDomainDir = take("MXL_OUTPUT_DOMAIN_DIR", dirDefault);
+    follows("MXL_OUTPUT_DOMAIN_DIR", loaded.config.mxlOutputDomainDir == dirDefault);
 
     std::string channelsJson = channelsJsonFromFile;
     if (envValues.count("SRTGW_CHANNELS_JSON") != 0)
@@ -871,7 +1029,46 @@ std::map<std::string, std::string> environmentValues()
     return values;
 }
 
-void readConfigFile(std::string const& path, std::map<std::string, std::string>* globals, std::string* channelsJson)
+std::string moveOldOverhead(picojson::value& document)
+{
+    std::string moved;
+    auto const channels = json::field(document, "channels");
+    if (json::fieldInt(document, "file_version", 0) >= kFileVersion || !channels || !channels->is<picojson::array>())
+    {
+        return moved;
+    }
+    auto const move = [](picojson::value& parent, std::string const& key) {
+        if (!parent.is<picojson::object>() || json::fieldInt(json::field(parent, key).value_or(picojson::value()), "overhead", 0) != 25)
+        {
+            return false;
+        }
+        parent.get<picojson::object>()[key].get<picojson::object>()["overhead"] = picojson::value(static_cast<double>(SrtEndpointConfig{}.overhead));
+        return true;
+    };
+    for (auto& channel : document.get<picojson::object>()["channels"].get<picojson::array>())
+    {
+        bool changed = move(channel, "srt");
+        if (json::has(channel, "backup"))
+        {
+            changed = move(channel.get<picojson::object>()["backup"], "endpoint") || changed;
+        }
+        if (changed)
+        {
+            moved += (moved.empty() ? "" : ", ") + json::fieldString(channel, "id", "?");
+        }
+    }
+    return moved;
+}
+
+void logMovedOverhead(std::string const& channels)
+{
+    if (!channels.empty())
+    {
+        log::info("overhead_moved", {{"channels", channels}, {"detail", "the old default 25 is now " + std::to_string(SrtEndpointConfig{}.overhead)}});
+    }
+}
+
+std::string readConfigFile(std::string const& path, std::map<std::string, std::string>* globals, std::string* channelsJson)
 {
     std::ifstream in(path);
     if (!in)
@@ -883,18 +1080,19 @@ void readConfigFile(std::string const& path, std::map<std::string, std::string>*
         if (!ec && !std::filesystem::exists(path, ec) && !ec && std::filesystem::is_directory(dir, ec))
         {
             log::error("config_file_missing", {{"path", path}, {"detail", "starting without channels, with the environment and the defaults"}});
-            return;
+            return "";
         }
         throw ConfigError("cannot read config file " + path);
     }
     std::stringstream buffer;
     buffer << in.rdbuf();
     std::string error;
-    auto const root = json::parse(buffer.str(), &error);
+    auto root = json::parse(buffer.str(), &error);
     if (!error.empty() || !root.is<picojson::object>())
     {
         throw ConfigError("config file is not a JSON object: " + error);
     }
+    auto moved = moveOldOverhead(root);
     for (auto const& key : globalKeys())
     {
         if (!json::has(root, key))
@@ -920,6 +1118,7 @@ void readConfigFile(std::string const& path, std::map<std::string, std::string>*
         }
         *channelsJson = channels->serialize();
     }
+    return moved;
 }
 
 std::string channelToJson(ChannelConfig const& channel, bool includeSecrets)
@@ -1184,6 +1383,7 @@ std::string configToJson(LoadedConfig const& loaded, bool includeSecrets)
         origin[item.first] = picojson::value(std::string(name));
     }
     obj["origin"] = picojson::value(origin);
+    obj["file_version"] = picojson::value(static_cast<double>(kFileVersion));
     obj["restart_required"] = picojson::value(loaded.restartRequired);
     picojson::array channels;
     for (auto const& channel : cfg.channels)

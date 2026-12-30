@@ -153,11 +153,12 @@ SrtLink::~SrtLink()
     closeAll();
 }
 
-void SrtLink::configure(SrtEndpointConfig config, std::string channelId)
+void SrtLink::configure(SrtEndpointConfig config, std::string channelId, std::int64_t sendBps)
 {
     std::lock_guard const lock{mutex_};
     config_ = std::move(config);
     channelId_ = std::move(channelId);
+    sendBps_ = sendBps;
 }
 
 void SrtLink::applyOptions(int fd, bool caller) const
@@ -169,12 +170,19 @@ void SrtLink::applyOptions(int fd, bool caller) const
     setOpt(fd, SRTO_LATENCY, &latency, sizeof(latency));
     int const payload = config_.payloadSize > 0 ? config_.payloadSize : 1316;
     setOpt(fd, SRTO_PAYLOADSIZE, &payload, sizeof(payload));
-    int const overhead = config_.overhead > 0 ? config_.overhead : 25;
-    setOpt(fd, SRTO_OHEADBW, &overhead, sizeof(overhead));
     if (config_.maxBandwidth > 0)
     {
         std::int64_t const maxbw = config_.maxBandwidth;
         setOpt(fd, SRTO_MAXBW, &maxbw, sizeof(maxbw));
+    }
+    else if (sendBps_ > 0)
+    {
+        // `overhead` % of the stream's rate for retransmissions. SRT's default is no limit, and then a
+        // link that cannot take the stream gets it many times over. Not SRTO_OHEADBW: that holds back the
+        // stream itself too, and big pictures arrive too late. SRT averages over a second, so a short
+        // burst can be above this.
+        std::int64_t const resend = resendLimit(sendBps_, config_.overhead);
+        setOpt(fd, SRTO_MAXREXMITBW, &resend, sizeof(resend));
     }
     int const timeout = config_.connectTimeoutMs > 0 ? config_.connectTimeoutMs : 3000;
     setOpt(fd, SRTO_CONNTIMEO, &timeout, sizeof(timeout));
@@ -671,12 +679,14 @@ SrtStats SrtLink::stats() const
         if (srt_bstats(dataFd_, &perf, 0) != SRT_ERROR)
         {
             copy.rttMs = perf.msRTT;
-            copy.pktLoss = static_cast<std::uint64_t>(std::max(0, perf.pktRcvLossTotal));
+            // SRT counts the two directions apart; the receiver's counters stay 0 on a link that sends.
+            bool const sends = sendBps_ > 0;
+            copy.pktLoss = static_cast<std::uint64_t>(std::max(0, sends ? perf.pktSndLossTotal : perf.pktRcvLossTotal));
             copy.pktRetrans = static_cast<std::uint64_t>(std::max(0, perf.pktRetransTotal));
-            copy.pktDrop = static_cast<std::uint64_t>(std::max(0, perf.pktRcvDropTotal));
+            copy.pktDrop = static_cast<std::uint64_t>(std::max(0, sends ? perf.pktSndDropTotal : perf.pktRcvDropTotal));
             double const mbps = perf.mbpsRecvRate > 0 ? perf.mbpsRecvRate : perf.mbpsSendRate;
             copy.bitrateBps = mbps * 1000000.0;
-            copy.bufferMs = perf.msRcvBuf;
+            copy.bufferMs = sends ? perf.msSndBuf : perf.msRcvBuf;
             copy.connected = true;
         }
     }

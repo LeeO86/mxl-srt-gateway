@@ -34,7 +34,9 @@ SRT is UDP and does not pass a corporate HTTP proxy.
 
 C++20, CMake ≥ 3.24, Ninja, GCC ≥ 12 or Clang ≥ 16. The unit tests need no
 media libraries. The `mxl-srt-gateway` binary needs FFmpeg (libavformat,
-libavcodec, libavfilter, libswresample, libswscale) and libsrt.
+libavcodec, libavfilter, libswresample, libswscale) and libsrt, built with
+`-DENABLE_MAXREXMITBW=ON` (without it `overhead` has no effect, warning
+`srt_setopt_failed`).
 
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -57,6 +59,8 @@ tests/integration/sender_switch.sh ./build/mxl-srt-gateway
 tests/integration/connections.sh ./build/mxl-srt-gateway
 tests/integration/start_errors.sh ./build/mxl-srt-gateway
 tests/integration/passphrase.sh ./build/mxl-srt-gateway
+tests/integration/settings.sh ./build/mxl-srt-gateway
+tests/integration/srt_limits.sh ./build/mxl-srt-gateway
 tests/integration/liveness.sh ./build/mxl-srt-gateway
 tests/integration/ui_slow_client.sh ./build/mxl-srt-gateway
 ```
@@ -67,7 +71,7 @@ Pins, recorded in `IMPLEMENTATION_PLAN.md`:
 | --- | --- |
 | MXL `release/v1.1` | `218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7` (`-DMXL_ENABLE_FABRICS_OFI=OFF`) |
 | nmos-cpp | `fe303849527394b03bdedc8f161f377fe458bb62` |
-| libsrt | `v1.5.4` (OpenSSL encryption in the image) |
+| libsrt | `v1.5.4` (OpenSSL encryption and `ENABLE_MAXREXMITBW` in the image) |
 | FFmpeg | `n7.1.5` |
 
 `docker/Dockerfile` is the build that produces `ghcr.io/leeo86/mxl-srt-gateway`.
@@ -129,9 +133,20 @@ the secret; they are never logged and are omitted from the API unless
 | `LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug` or `trace` |
 | `SRTGW_CONFIG_FILE` | unset | JSON file of the settings above plus `channels`. When it does not exist yet but its directory does, the gateway starts without channels (error `config_file_missing` in the log and `"config_file_missing": true` in `GET /api/v1/info`) and the first change creates it. Without the directory: exit 78 |
 
-A change of any setting but `LOG_LEVEL` needs a restart (`restart_required` in
-`GET /config`); channel changes apply at once. The environment beats the file,
-also when it uses the older name of a setting.
+`LOG_LEVEL`, `SRT_PEER_URL_HOST`, `WIDGET_FRAME_ANCESTORS` and channel changes apply
+at once; a change of another setting needs a restart (`restart_required` in
+`GET /config`). The environment beats the file, also when it uses the older name of a
+setting, and its values are not written into the file.
+
+`PUT /api/v1/config` changes the settings it is given; `null` puts one back to its default.
+`NMOS_QUERY_ADDRESS`, `NMOS_QUERY_PORT` and `MXL_OUTPUT_DOMAIN_DIR` follow the registry and
+the scan path unless they are set to something else, and an `NMOS_HOST_ADDRESS` that nobody
+set is looked up at every start. All other settings are written into the file with the first
+save, also those that still have their default, and stay as they are then (origin FILE); so
+no NMOS id and no domain id changes by itself. A change that cannot be saved gets 400 and
+does not apply. What is ignored, an unknown key or a setting that the environment has, is in
+`warnings` in the answer (settings, import and channels) and in the log
+(`config_not_applied`).
 
 `/readyz` is 200 once the output flows of the ingest channels exist and, if
 `NMOS_REGISTRY_ADDRESS` is set, the Query API has listed this node once since the
@@ -308,6 +323,29 @@ neither `egress.audio_tracks` nor `egress.audio_preset` keeps the channel
 default, 8 stereo AAC tracks of MXL channels 1–16 (`8x-stereo-aac`); on the
 lab host those 8 encoders take about 0.9 of a core in the egress loop. Set
 `audio_preset` (`stereo` is one track of channels 1–2) or the tracks.
+
+### Loss on an egress link
+
+A lost packet is sent again. `overhead` in a channel's `srt` (default 50) is the most that
+an egress may use for that, in % of its stream's rate (video and audio bit rate and 8 % for
+the muxer; a video `bitrate` of 0 or less counts as 15 Mbit/s). The UI takes 5 to 100. The
+API and the file also take other values: 0 or less means the default, the others count as
+they are. The stream itself is never held back. Without a limit, a link that is too small
+for the stream gets it many times over, and everything else on that link suffers too. An
+`overhead` of 25 in a file or an import without `"file_version": 2` is the old default and
+becomes 50. SRT averages over a second, so a short burst can be above the limit. With 50 %
+the picture is as good as without a limit up to 20 % loss; set 100 for a link that loses 30
+%.
+
+`max_bandwidth` (bytes/s, 0: none) limits the stream and the retransmissions together and
+replaces `overhead`. It must be well above the stream's rate, because it delays big pictures.
+
+`srt_pkt_loss_total`, `srt_pkt_retrans_total`, `srt_pkt_drop_total` and `srt_buffer_ms` of
+an egress are the sender's: packets the far end reported as lost (each report counts, so
+with a long round trip more than the retransmissions), packets sent again, packets given up
+because they were too late, and what waits to be confirmed. When the buffer goes up to the
+channel's latency, the limit is reached and the far end loses packets: the link is too
+small, or `overhead` is.
 
 ## Flows and labels
 

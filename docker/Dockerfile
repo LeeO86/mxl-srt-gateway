@@ -67,7 +67,7 @@ RUN git init /tmp/srt \
     && git -C /tmp/srt fetch --depth 1 origin "${SRT_REF}" \
     && git -C /tmp/srt checkout FETCH_HEAD \
     && cmake -S /tmp/srt -B /tmp/srt/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-        -DENABLE_ENCRYPTION=ON -DUSE_ENCLIB=openssl -DENABLE_SHARED=ON -DENABLE_STATIC=OFF \
+        -DENABLE_ENCRYPTION=ON -DUSE_ENCLIB=openssl -DENABLE_SHARED=ON -DENABLE_STATIC=OFF -DENABLE_MAXREXMITBW=ON \
         -DCMAKE_INSTALL_PREFIX=/usr/local \
     && cmake --build /tmp/srt/build -j"$(nproc)" \
     && cmake --install /tmp/srt/build
