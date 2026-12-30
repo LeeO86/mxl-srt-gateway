@@ -163,7 +163,9 @@ runtime (only that channel reconnects). Rendezvous mode is optional.
 - Modes: **listener** (default) and **caller** (§5.0); rendezvous optional.
 - Options per channel: port / remote host:port, `latency_ms` (default 200),
   passphrase and key length (AES-128/192/256), `streamid` (caller: sent; listener:
-  accepted values configurable), max bandwidth / overhead, payload size 1316.
+  accepted values configurable), max bandwidth / overhead (egress: retransmissions
+  at most `overhead` % of the stream's rate, `SRTO_MAXREXMITBW`, default 50),
+  payload size 1316.
 - Listener accepts one connection per channel; a second caller is rejected and
   logged (`second_peer`). On an ingest listener, when the connected peer has
   sent nothing for 1 s and another caller waits, that caller is accepted and
@@ -514,7 +516,10 @@ The contract of mxl-webrtc-monitor 1.3.0, mxl-replay 1.4.0 and mxl-color-correct
 
 Environment over JSON config file (`SRTGW_CONFIG_FILE`) over defaults; invalid
 configuration exits 78, also a yes/no value that is neither (`true`/`false`, `1`/`0`,
-`yes`/`no`, `on`/`off`); global changes flagged `restart_required`.
+`yes`/`no`, `on`/`off`); global changes that need a restart flagged `restart_required`.
+A change is saved first and applied then. The file has no values of the environment and
+none that follow another setting; `null` in `PUT /config` resets one. Unknown keys are
+accepted and named in `warnings`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -660,6 +665,8 @@ Grafana dashboard in `deploy/grafana/`.
   11. Senders off and on by IS-05 (`tests/integration/sender_switch.sh`), the
      connections in export and import (`connections.sh`), wrong
      settings (`start_errors.sh`) and a media thread that hangs (`liveness.sh`).
+  12. Settings saved, reset and imported (`settings.sh`), and an egress on a link
+     that is too small for it (`srt_limits.sh`).
 - NMOS conformance: AMWA IS-04-01, IS-05-01, IS-05-02, BCP-007-03-01 (script or CI).
 - Hardware (documented): NVDEC/NVENC on A4000 and L4; number of concurrent
   1080p50 ingest and egress channels per GPU; end-to-end latency
