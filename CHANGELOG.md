@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.8.0 (2026-12-30)
+
+An SRT output no longer floods a link that is too small, its loss and buffer values are real, and several faults in saving the settings are fixed.
+
 ### Changes to know before the update
 
 - **The retransmissions of an egress are limited**: at most `overhead` % of the stream's rate, 50 % by default. Before, `overhead` had no effect and there was no limit, so a link that was too small got the stream many times over. Measured with a stream of 17 Mbit/s on a link for 6: 59 Mbit/s before and 27 now at 120 ms latency, 322 before and 45 now at 1000 ms.
