@@ -674,14 +674,16 @@ TEST_CASE("a save that hangs on the volume does not hold the config")
     CHECK(second.wait_for(std::chrono::milliseconds(300)) == std::future_status::timeout);
     int const reader = ::open((file + ".tmp").c_str(), O_RDONLY | O_CLOEXEC);
     CHECK(first.get().find("cannot write") != std::string::npos);
-    CHECK(read.get() == 1);
+    // Not saved, so not applied: neither while it hangs nor after.
+    CHECK(read.get() == 0);
     CHECK_NOTHROW(second.get());
     ::close(reader);
-    CHECK(onDisk() == std::set<std::string>{"a", "b"});
+    CHECK(onDisk() == std::set<std::string>{"b"});
+    CHECK(store.config().channels.size() == 1);
 
     // Saves that overlap: the file has all of them at the end.
     std::vector<std::thread> threads;
-    std::set<std::string> all = {"a", "b"};
+    std::set<std::string> all = {"b"};
     for (int i = 0; i < 8; ++i)
     {
         all.insert("t" + std::to_string(i));

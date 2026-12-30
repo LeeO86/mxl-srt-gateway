@@ -62,8 +62,10 @@ kill -0 "$SAVE" || { echo "the save did not hang: $(cat "$WORK/save.txt")" >&2; 
 timeout 5 cat "$WORK/config.json.tmp" > /dev/null
 wait "$SAVE"
 grep -q "cannot write" "$WORK/save.txt" || { echo "the failed save was not reported: $(cat "$WORK/save.txt")" >&2; exit 1; }
-curl -fsS -X PUT "$WEB/api/v1/channels/rx1" -d '{"latency_ms":120}' > /dev/null
-grep -q '"label":"Saved"' "$WORK/config.json"
+# What was not saved does not apply either, and the next save works.
+curl -fsS "$WEB/api/v1/channels/rx1" | grep -q '"label":"RX1"' || { echo "a change that was not saved applies" >&2; exit 1; }
+curl -fsS -X PUT "$WEB/api/v1/channels/rx1" -d '{"label":"Saved later"}' > /dev/null
+grep -q '"label":"Saved later"' "$WORK/config.json"
 echo "200 while a config save hangs ok"
 
 mkfifo "$WORK/mxl/src/domain_def.json"
