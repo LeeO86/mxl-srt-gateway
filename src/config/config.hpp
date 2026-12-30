@@ -30,7 +30,7 @@ struct SrtEndpointConfig
     std::string streamId;
     std::vector<std::string> acceptedStreamIds;
     std::int64_t maxBandwidth = 0;
-    int overhead = 25;
+    int overhead = 50; // % of an egress's rate, for retransmissions
     int payloadSize = 1316;
     int connectTimeoutMs = 3000;
     std::vector<std::string> peerAllow;
@@ -190,6 +190,9 @@ std::string startRefusal(ChannelConfig const& channel);
 // same one in `current`: a value of an older configuration stays, a new one is refused. Also when
 // the change would make an old one stop its channel.
 void refuseNewBadPassphrases(Config const& next, Config const& current);
+// An egress's transport stream in bit/s: the encoders' rates and 8 % for the muxer. With mux cbr the
+// stream has about this rate, with vbr at most.
+std::int64_t egressRate(EgressSettings const& egress);
 std::string assignListenerPort(Config const& config, ChannelConfig const& channel);
 
 AccessPolicy policyFor(SrtEndpointConfig const& endpoint);

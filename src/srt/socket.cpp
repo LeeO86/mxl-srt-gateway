@@ -153,11 +153,12 @@ SrtLink::~SrtLink()
     closeAll();
 }
 
-void SrtLink::configure(SrtEndpointConfig config, std::string channelId)
+void SrtLink::configure(SrtEndpointConfig config, std::string channelId, std::int64_t sendBps)
 {
     std::lock_guard const lock{mutex_};
     config_ = std::move(config);
     channelId_ = std::move(channelId);
+    sendBps_ = sendBps;
 }
 
 void SrtLink::applyOptions(int fd, bool caller) const
@@ -169,12 +170,19 @@ void SrtLink::applyOptions(int fd, bool caller) const
     setOpt(fd, SRTO_LATENCY, &latency, sizeof(latency));
     int const payload = config_.payloadSize > 0 ? config_.payloadSize : 1316;
     setOpt(fd, SRTO_PAYLOADSIZE, &payload, sizeof(payload));
-    int const overhead = config_.overhead > 0 ? config_.overhead : 25;
-    setOpt(fd, SRTO_OHEADBW, &overhead, sizeof(overhead));
     if (config_.maxBandwidth > 0)
     {
         std::int64_t const maxbw = config_.maxBandwidth;
         setOpt(fd, SRTO_MAXBW, &maxbw, sizeof(maxbw));
+    }
+    else if (sendBps_ > 0)
+    {
+        // `overhead` % of the stream's rate for retransmissions. SRT's default is no limit, and then a
+        // link that cannot take the stream gets it many times over. Not SRTO_OHEADBW: that holds back the
+        // stream itself too, and big pictures arrive too late. SRT averages over a second, so a short
+        // burst can be above this.
+        std::int64_t const resend = std::max<std::int64_t>(1, sendBps_ / 8 * config_.overhead / 100);
+        setOpt(fd, SRTO_MAXREXMITBW, &resend, sizeof(resend));
     }
     int const timeout = config_.connectTimeoutMs > 0 ? config_.connectTimeoutMs : 3000;
     setOpt(fd, SRTO_CONNTIMEO, &timeout, sizeof(timeout));

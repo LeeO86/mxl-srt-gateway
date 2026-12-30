@@ -120,11 +120,11 @@ const cls = (k) => ({ dirty: props.orig && props.ep[k] !== props.orig[k] });
       <input :id="`${idp}-payload`" v-model.number="ep.payload_size" type="number" min="100" max="1456" :class="cls('payload_size')" />
     </div>
     <div>
-      <label :for="`${idp}-oh`">Overhead in % (retransmits)</label>
+      <label :for="`${idp}-oh`">Retransmissions, at most % of the stream (egress)</label>
       <input :id="`${idp}-oh`" v-model.number="ep.overhead" type="number" min="5" max="100" :class="cls('overhead')" />
     </div>
     <div>
-      <label :for="`${idp}-maxbw`">Max bandwidth in bytes/s (0: none)</label>
+      <label :for="`${idp}-maxbw`">Max bandwidth in bytes/s, all together (0: none)</label>
       <input :id="`${idp}-maxbw`" v-model.number="ep.max_bandwidth" type="number" min="0" :class="cls('max_bandwidth')" />
     </div>
   </div>

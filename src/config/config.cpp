@@ -614,6 +614,19 @@ void refuseNewBadPassphrases(Config const& next, Config const& current)
     }
 }
 
+std::int64_t egressRate(EgressSettings const& egress)
+{
+    std::int64_t bits = egress.bitrate;
+    for (auto const& track : egress.audioTracks)
+    {
+        // SMPTE 302M has a fixed rate: 48000 x channels x 28 bit/s.
+        bits += track.codec == "s302m" || track.codec == "302m" ? 48000LL * 28 * static_cast<std::int64_t>(track.channels.size())
+                : track.bitrate > 0                             ? track.bitrate
+                                                                : defaultAudioBitrate(track.codec, track.layout);
+    }
+    return static_cast<std::int64_t>(static_cast<double>(bits) * 1.08);
+}
+
 std::string assignListenerPort(Config const& config, ChannelConfig const& channel)
 {
     if (channel.srt.mode == "caller" || channel.srt.localPort != 0)

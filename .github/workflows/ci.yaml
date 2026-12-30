@@ -13,6 +13,7 @@ jobs:
     env:
       MXL_REF: 218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
       NMOS_CPP_REF: fe303849527394b03bdedc8f161f377fe458bb62
+      SRT_REF: v1.5.4
     steps:
       - uses: actions/checkout@v4
 
@@ -72,6 +73,17 @@ jobs:
           git -C /tmp/nmos-cpp remote add origin https://github.com/sony/nmos-cpp.git
           git -C /tmp/nmos-cpp fetch --depth 1 origin "$NMOS_CPP_REF"
           git -C /tmp/nmos-cpp -c advice.detachedHead=false checkout FETCH_HEAD
+
+      # As in docker/Dockerfile: Ubuntu's libsrt has no limit for retransmissions.
+      - name: Build libsrt
+        run: |
+          git clone --depth 1 --branch "$SRT_REF" https://github.com/Haivision/srt.git /tmp/srt
+          cmake -S /tmp/srt -B /tmp/srt/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_ENCRYPTION=ON -DUSE_ENCLIB=openssl -DENABLE_SHARED=ON -DENABLE_STATIC=OFF \
+            -DENABLE_APPS=OFF -DENABLE_MAXREXMITBW=ON
+          cmake --build /tmp/srt/build -j"$(nproc)"
+          sudo cmake --install /tmp/srt/build
+          sudo ldconfig
 
       - name: Configure and build
         run: |

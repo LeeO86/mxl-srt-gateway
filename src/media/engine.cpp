@@ -2226,10 +2226,11 @@ void EgressPipeline::run()
     ffmpegOnce();
     SrtLink primary;
     SrtLink duplicate;
-    primary.configure(config_.srt, config_.id);
+    auto const sendBps = egressRate(config_.egress);
+    primary.configure(config_.srt, config_.id, sendBps);
     if (config_.backup.enabled)
     {
-        duplicate.configure(config_.backup.endpoint, config_.id + "/copy");
+        duplicate.configure(config_.backup.endpoint, config_.id + "/copy", sendBps);
     }
     livePrimary_ = &primary;
     liveCopy_ = &duplicate;

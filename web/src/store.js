@@ -196,7 +196,7 @@ function blankEndpoint(mode) {
     streamid: "",
     accepted_streamids: [],
     max_bandwidth: 0,
-    overhead: 25,
+    overhead: 50,
     payload_size: 1316,
     connect_timeout_ms: 3000,
     peer_allow: [],

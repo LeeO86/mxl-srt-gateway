@@ -266,6 +266,17 @@ TEST_CASE("an address that was found on the host is not saved, a set one is")
     std::filesystem::remove(path);
 }
 
+TEST_CASE("the rate of an egress")
+{
+    auto channel = channelFromJson(R"({"id":"out","direction":"egress","egress":{"bitrate":10000000,"audio_preset":"stereo"}})", nullptr);
+    REQUIRE(channel.egress.audioTracks.size() == 1);
+    channel.egress.audioTracks[0].bitrate = 256000;
+    CHECK(egressRate(channel.egress) == 11076480);
+    channel.egress.audioTracks[0].codec = "s302m";
+    channel.egress.audioTracks[0].channels = {0, 1};
+    CHECK(egressRate(channel.egress) == static_cast<std::int64_t>((10000000 + 2688000) * 1.08));
+}
+
 TEST_CASE("a file is replaced as a whole or not at all")
 {
     auto const dir = std::filesystem::temp_directory_path() / ("srtgw-file-" + std::to_string(::getpid()));
