@@ -37,7 +37,7 @@ cat > "$WORK/config.json" <<EOF
       "id": "rx-listener",
       "label": "RX listener",
       "direction": "ingest",
-      "srt": {"mode": "listener", "local_address": "127.0.0.1", "local_port": 19220, "latency_ms": 120},
+      "srt": {"mode": "listener", "local_address": "127.0.0.1", "local_port": 19220, "latency_ms": 20},
       "target": {"width": 1280, "height": 720, "scan": "progressive", "rate": "25"}
     },
     {
@@ -145,6 +145,17 @@ sleep 3
 send "srt://127.0.0.1:19220?mode=caller&latency=120" 30 1920x1080 50 libx264 0
 sleep 6
 check_writing rx-listener "listener, caller restarted (1080p50)"
+stop_source
+# With an IDR every 20 s only, and the first one in the first bytes of the new connection: they must
+# not go to the demuxer of the old one. From a file, so that the stream starts with the IDR; the
+# audio starts later. With a short latency, the old demuxer still waits for bytes when they come.
+ffmpeg -hide_banner -loglevel error -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=frequency=1000:sample_rate=48000" \
+  -af "asetpts=PTS+0.5/TB" -t 25 -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p -g 500 -c:a aac -ac 2 -f mpegts "$WORK/long-gop.ts"
+sleep 3
+ffmpeg -hide_banner -loglevel error -re -i "$WORK/long-gop.ts" -map 0 -c copy -f mpegts "srt://127.0.0.1:19220?mode=caller&latency=20" &
+SRC=$!
+sleep 6
+check_writing rx-listener "listener, caller restarted (an IDR every 20 s)"
 stop_source
 
 # The log says what happened: a stream restart per new connection, the lost links, and the
