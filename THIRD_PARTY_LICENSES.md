@@ -25,7 +25,7 @@ What the container image ships beside the gateway itself (MIT, `LICENSE`). Writt
 | Boost headers (in nmos-cpp) | 1.83.0-2.1ubuntu3.2 | BSL-1.0 | https://www.boost.org | `boost` |
 | nv-codec-headers (in FFmpeg and in the gateway) | n12.2.72.0 | MIT | https://github.com/FFmpeg/nv-codec-headers | `nv-codec-headers` |
 | Vue (in the web UI) | 3.5.43 | MIT | https://github.com/vuejs/core | `vue` |
-| mxl-srt-gateway | 1.7.0 | MIT | https://github.com/LeeO86/mxl-srt-gateway | `mxl-srt-gateway` |
+| mxl-srt-gateway | 1.8.0 | MIT | https://github.com/LeeO86/mxl-srt-gateway | `mxl-srt-gateway` |
 
 ## Ubuntu packages
 
