@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The settings API: a change that cannot be saved does not apply, values of the environment stay out of the file, null resets a setting, settings that follow
+# The settings API: an import applies LOG_LEVEL at once, a change that cannot be saved does not
+# apply, values of the environment stay out of the file, null resets a setting, settings that follow
 # another one follow it, and restart_required only for what needs it.
 # Usage: tests/integration/settings.sh [gateway]
 set -euo pipefail
@@ -86,6 +87,17 @@ try:
     check("the same for a setting", code == 400 and req("/api/v1/config")[1]["LOG_LEVEL"] == "info")
     if os.path.lexists(path + ".tmp"):
         os.remove(path + ".tmp")
+    # LOG_LEVEL with an import
+    def logs(label): # whether a restart of the channel is logged (info)
+        size = len(log())
+        req("/api/v1/channels/a", "PUT", {"label": label, "srt": {"latency_ms": 100 + len(log()) % 100}})
+        time.sleep(1)
+        return len(log()) > size
+    check("a channel's restart is logged", logs("one"))
+    load("LOG_LEVEL=error\n")
+    check("an import applies LOG_LEVEL (KEY=value)", not logs("two"))
+    load({**req("/api/v1/config/export")[1], "LOG_LEVEL": "info"})
+    check("an import applies LOG_LEVEL (JSON)", logs("three"))
     stop()
     config = start()
     check("without the variable the label is empty again", config["NMOS_LABEL"] == "", config["NMOS_LABEL"])

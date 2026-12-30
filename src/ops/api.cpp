@@ -211,6 +211,7 @@ HttpResponse Api::handle(HttpRequest const& request) const
                 {
                     warnings = store_.importJson(request.body);
                 }
+                log::setLevel(store_.config().logLevel);
                 if (connections)
                 {
                     channels_.setConnections(document);
