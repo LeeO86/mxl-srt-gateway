@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The settings API: an import applies LOG_LEVEL at once, a change that cannot be saved does not
 # apply, values of the environment stay out of the file, null resets a setting, settings that follow
-# another one follow it, and restart_required only for what needs it.
+# another one follow it, restart_required only for what needs it, and unknown keys are named.
 # Usage: tests/integration/settings.sh [gateway]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -62,6 +62,7 @@ try:
     check("settings that apply at once need no restart", code == 200 and not answer["restart_required"], answer)
     code, answer = load(req("/api/v1/config/export")[1])
     check("an import of the own export needs no restart", code == 200 and not answer["restart_required"], answer)
+    check("the own export has nothing unknown", "warnings" not in answer, answer.get("warnings"))
     # Registry
     code, answer = put({"NMOS_REGISTRY_PORT": 4000})
     check("the query port follows the registry", answer.get("NMOS_QUERY_PORT") == 4001, answer.get("NMOS_QUERY_PORT"))
@@ -75,7 +76,16 @@ try:
     put({"SHUTDOWN_TIMEOUT_S": 30})
     code, answer = put({"SHUTDOWN_TIMEOUT_S": None})
     check("null resets", code == 200 and answer["SHUTDOWN_TIMEOUT_S"] == 10, answer.get("SHUTDOWN_TIMEOUT_S"))
-    req("/api/v1/channels", "POST", {"id": "a", "srt": {"mode": "listener", "local_port": 19320}})
+    # Unknown keys
+    code, answer = put({"LOGLEVEL": "debug"})
+    check("an unknown setting is named", code == 200 and "LOGLEVEL" in str(answer.get("warnings")), answer.get("warnings"))
+    code, answer = load("LOGLEVEL=debug\n")
+    check("also in KEY=value lines", code == 200 and "LOGLEVEL" in str(answer.get("warnings")), answer.get("warnings"))
+    code, answer = req("/api/v1/channels", "POST", {"id": "a", "srt": {"mode": "listener", "local_port": 19320, "latency": 80}})
+    check("and in a channel", code == 200 and "srt.latency" in str(answer.get("warnings")), answer)
+    check("and in the log", '"event":"config_not_applied"' in log())
+    code, answer = req("/api/v1/channels/a", "PUT", answer)
+    check("the answer can be sent back", code == 200 and "warnings" not in answer, answer)
     # A volume that is full: like /dev/full, no byte is written.
     full = lambda: os.path.lexists(path + ".tmp") or os.symlink("/dev/full", path + ".tmp")
     full()

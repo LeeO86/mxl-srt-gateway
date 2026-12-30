@@ -37,9 +37,14 @@ std::vector<std::string> parts(std::string const& path)
     return out;
 }
 
-// The answer with what was not done, if there is any.
-std::string withWarnings(std::string const& body, std::vector<std::string> const& warnings)
+// The answer with what was not done, if there is any: a key of a newer version or a typing error is
+// accepted as before, but no longer without a word.
+std::string withWarnings(std::string const& body, std::vector<std::string> warnings, std::vector<std::string> const& unknown)
 {
+    for (auto const& key : unknown)
+    {
+        warnings.push_back("unknown key " + key + ": ignored");
+    }
     if (warnings.empty())
     {
         return body;
@@ -177,7 +182,7 @@ HttpResponse Api::handle(HttpRequest const& request) const
                     }
                     auto const warnings = store_.replaceGlobals(values, resets);
                     log::setLevel(store_.config().logLevel);
-                    return text(200, withWarnings(configToJson(store_.snapshot(), false), warnings));
+                    return text(200, withWarnings(configToJson(store_.snapshot(), false), warnings, unknownConfigKeys(request.body)));
                 }
             }
             if (path.size() == 4 && path[2] == "config" && path[3] == "export" && request.method == "GET")
@@ -203,6 +208,7 @@ HttpResponse Api::handle(HttpRequest const& request) const
                     return text(400, "{\"error\":\"" + log::jsonEscape(wrong) + "\"}");
                 }
                 std::vector<std::string> warnings;
+                std::vector<std::string> unknown;
                 if (!request.body.empty() && request.body.front() != '{' && request.body.front() != '[')
                 {
                     warnings = store_.importEnv(request.body);
@@ -210,13 +216,14 @@ HttpResponse Api::handle(HttpRequest const& request) const
                 else
                 {
                     warnings = store_.importJson(request.body);
+                    unknown = unknownConfigKeys(request.body);
                 }
                 log::setLevel(store_.config().logLevel);
                 if (connections)
                 {
                     channels_.setConnections(document);
                 }
-                return text(200, withWarnings(configToJson(store_.snapshot(), false), warnings));
+                return text(200, withWarnings(configToJson(store_.snapshot(), false), warnings, unknown));
             }
             if (path.size() == 3 && path[2] == "channels" && request.method == "GET")
             {
@@ -238,7 +245,7 @@ HttpResponse Api::handle(HttpRequest const& request) const
             if (path.size() == 3 && path[2] == "channels" && request.method == "POST")
             {
                 auto const channel = store_.upsertChannel(request.body);
-                return text(200, channelToJson(channel, false));
+                return text(200, withWarnings(channelToJson(channel, false), {}, unknownChannelKeys(request.body)));
             }
             if (path.size() >= 4 && path[2] == "channels")
             {
@@ -265,7 +272,7 @@ HttpResponse Api::handle(HttpRequest const& request) const
                         body = root.serialize();
                     }
                     auto const channel = store_.upsertChannel(body);
-                    return text(200, channelToJson(channel, false));
+                    return text(200, withWarnings(channelToJson(channel, false), {}, unknownChannelKeys(body)));
                 }
                 if (path.size() == 4 && request.method == "DELETE")
                 {

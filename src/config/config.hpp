@@ -187,6 +187,10 @@ bool needsRestart(Config const& before, Config const& after);
 std::map<std::string, std::string> savedValues(LoadedConfig const& loaded);
 // NMOS_HOST_ADDRESS and MXL_HISTORY_DURATION_MS have more names: the one the origin is kept under.
 std::string mainName(std::string const& key);
+// The keys in a document that this version does not know, as "srt.latencyms". Entries of lists are
+// not looked at.
+std::vector<std::string> unknownConfigKeys(std::string const& text);
+std::vector<std::string> unknownChannelKeys(std::string const& text);
 std::vector<std::string> globalKeys();
 void validateConfig(Config const& config);
 // The labels more than one channel has, with those channels' ids.

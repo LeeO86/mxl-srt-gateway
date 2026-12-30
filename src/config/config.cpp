@@ -431,6 +431,60 @@ std::map<std::string, std::string> savedValues(LoadedConfig const& loaded)
     return values;
 }
 
+namespace
+{
+void addUnknown(picojson::value const& document, picojson::value const& known, std::set<std::string> const& also, std::string const& path,
+    std::vector<std::string>* unknown)
+{
+    if (!document.is<picojson::object>() || !known.is<picojson::object>())
+    {
+        return;
+    }
+    auto const& names = known.get<picojson::object>();
+    for (auto const& item : document.get<picojson::object>())
+    {
+        auto const it = names.find(item.first);
+        if (it != names.end())
+        {
+            addUnknown(item.second, it->second, also, path + item.first + ".", unknown);
+        }
+        else if (also.count(item.first) == 0)
+        {
+            unknown->push_back(path + item.first);
+        }
+    }
+}
+} // namespace
+
+std::vector<std::string> unknownConfigKeys(std::string const& text)
+{
+    std::vector<std::string> unknown;
+    auto const document = json::parse(text, nullptr);
+    if (!document.is<picojson::object>())
+    {
+        return unknown;
+    }
+    auto const keys = globalKeys();
+    for (auto const& item : document.get<picojson::object>())
+    {
+        // The last four are in the answers and the export.
+        if (std::find(keys.begin(), keys.end(), item.first) == keys.end() &&
+            !oneOf(item.first, {"channels", "origin", "restart_required", "connections", "warnings"}))
+        {
+            unknown.push_back(item.first);
+        }
+    }
+    return unknown;
+}
+
+std::vector<std::string> unknownChannelKeys(std::string const& text)
+{
+    std::vector<std::string> unknown;
+    // The names an answer has, and the ones that only a request has.
+    addUnknown(json::parse(text, nullptr), json::parse(channelToJson(defaultEgress("x"), true), nullptr), {"audio_preset", "warnings"}, "", &unknown);
+    return unknown;
+}
+
 AccessPolicy policyFor(SrtEndpointConfig const& endpoint)
 {
     AccessPolicy policy;

@@ -309,7 +309,16 @@ std::vector<std::string> ConfigStore::importEnv(std::string const& text)
         }
         values[line.substr(0, eq)] = line.substr(eq + 1);
     }
-    return replaceGlobals(values);
+    auto warnings = replaceGlobals(values);
+    auto const keys = globalKeys();
+    for (auto const& item : values)
+    {
+        if (std::find(keys.begin(), keys.end(), item.first) == keys.end())
+        {
+            warnings.push_back("unknown key " + item.first + ": ignored");
+        }
+    }
+    return warnings;
 }
 
 void ConfigStore::save() const

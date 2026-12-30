@@ -425,6 +425,23 @@ TEST_CASE("only a changed setting that is read at the start needs a restart")
     CHECK(store.snapshot().restartRequired);
 }
 
+TEST_CASE("keys that are not known are found, the own answers have none")
+{
+    auto const loaded = loadFromSources({}, R"([{"id":"a","srt":{"local_port":9001}},{"id":"b","direction":"egress","srt":{"mode":"listener","local_port":9002}}])", {{"NMOS_HOST_ADDRESS", "10.1.2.3"}});
+    CHECK(unknownConfigKeys(configToJson(loaded, false)).empty());
+    CHECK(unknownConfigKeys(configToJson(loaded, true)).empty());
+    CHECK(unknownConfigKeys(R"({"WEB_PORT":1,"web_port":1,"connections":{},"XYZ":null})") == std::vector<std::string>{"XYZ", "web_port"});
+    CHECK(unknownConfigKeys("[]").empty());
+    for (auto const& channel : loaded.config.channels)
+    {
+        CHECK(unknownChannelKeys(channelToJson(channel, false)).empty());
+        CHECK(unknownChannelKeys(channelToJson(channel, true)).empty());
+    }
+    CHECK(unknownChannelKeys(R"({"latency_ms":1,"srt":{"latencyms":1,"latency_ms":1,"passphrase":"x"},"egress":{"audio_preset":"stereo","bit_rate":1},"target":{"field_order":"tff"}})") ==
+          std::vector<std::string>{"egress.bit_rate", "latency_ms", "srt.latencyms"});
+    CHECK(unknownChannelKeys("not json").empty());
+}
+
 TEST_CASE("the rate of an egress")
 {
     auto channel = channelFromJson(R"({"id":"out","direction":"egress","egress":{"bitrate":10000000,"audio_preset":"stereo"}})", nullptr);
