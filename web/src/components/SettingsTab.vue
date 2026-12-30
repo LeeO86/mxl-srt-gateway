@@ -48,7 +48,7 @@ const DESCRIPTIONS = {
   LOG_LEVEL: "error, warn, info, debug or trace. Applies at once.",
 };
 const ALIASES = ["SRTGW_PUBLIC_IP", "SRTGW_HISTORY_DURATION_NS"];
-const META = ["origin", "restart_required", "channels", "warnings"];
+const META = ["origin", "file_version", "restart_required", "channels", "warnings"];
 
 const settings = computed(() => {
   const config = live.config || {};

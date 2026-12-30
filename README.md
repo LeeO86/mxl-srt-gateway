@@ -331,9 +331,11 @@ an egress may use for that, in % of its stream's rate (video and audio bit rate 
 the muxer; a video `bitrate` of 0 or less counts as 15 Mbit/s). The UI takes 5 to 100. The
 API and the file also take other values: 0 or less means the default, the others count as
 they are. The stream itself is never held back. Without a limit, a link that is too small
-for the stream gets it many times over, and everything else on that link suffers too. SRT
-averages over a second, so a short burst can be above the limit. With 50 % the picture is as
-good as without a limit up to 20 % loss; set 100 for a link that loses 30 %.
+for the stream gets it many times over, and everything else on that link suffers too. An
+`overhead` of 25 in a file or an import without `"file_version": 2` is the old default and
+becomes 50. SRT averages over a second, so a short burst can be above the limit. With 50 %
+the picture is as good as without a limit up to 20 % loss; set 100 for a link that loses 30
+%.
 
 `max_bandwidth` (bytes/s, 0: none) limits the stream and the retransmissions together and
 replaces `overhead`. It must be well above the stream's rate, because it delays big pictures.

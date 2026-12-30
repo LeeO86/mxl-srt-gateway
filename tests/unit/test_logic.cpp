@@ -442,6 +442,54 @@ TEST_CASE("keys that are not known are found, the own answers have none")
     CHECK(unknownChannelKeys("not json").empty());
 }
 
+TEST_CASE("an overhead of 25 from before file_version 2 becomes the new default, once")
+{
+    std::string const channels = R"("channels":[
+        {"id":"a","direction":"egress","srt":{"mode":"listener","local_port":9001,"overhead":25},"backup":{"endpoint":{"overhead":30}}},
+        {"id":"b","direction":"egress","srt":{"mode":"listener","local_port":9002,"overhead":40},"backup":{"endpoint":{"overhead":25}}},
+        {"id":"c","direction":"egress","srt":{"mode":"listener","local_port":9003,"overhead":30}},
+        {"id":"d","srt":{"local_port":9004}},{"id":"e","srt":null,"backup":null,"direction":"ingest","enabled":false}])";
+    auto const same = [](Config const& config) {
+        REQUIRE(config.channels.size() == 5);
+        CHECK(config.channels[0].srt.overhead == 50);
+        CHECK(config.channels[0].backup.endpoint.overhead == 30);
+        CHECK(config.channels[1].srt.overhead == 40);
+        CHECK(config.channels[1].backup.endpoint.overhead == 50);
+        CHECK(config.channels[2].srt.overhead == 30);
+    };
+    auto const file = "{" + channels + "}";
+    SavedStore files(file);
+    std::map<std::string, std::string> globals;
+    std::string text;
+    CHECK(readConfigFile(files.path, &globals, &text) == "a, b");
+    ConfigStore store(files.start());
+    same(store.config());
+    // Reading does not write: a file that cannot be written is moved again at every start.
+    CHECK(files.saved("file_version") == "none");
+    same(files.start().config);
+
+    // The next save has the marker, and a 25 set from then on stays.
+    store.upsertChannel(R"({"id":"c","srt":{"overhead":25}})");
+    CHECK(files.saved("file_version") == "2");
+    CHECK(files.start().config.channels[2].srt.overhead == 25);
+    CHECK(readConfigFile(files.path, &globals, &text) == "");
+    auto const exported = configToJson(store.snapshot(), true);
+    store.importJson(exported);
+    CHECK(store.config().channels[2].srt.overhead == 25);
+
+    // An import of an old export is moved too, one of a new document is not.
+    store.importJson(file);
+    same(store.config());
+    store.importJson(R"({"file_version":2,)" + channels + "}");
+    CHECK(store.config().channels[0].srt.overhead == 25);
+
+    // Channels of the environment are as they are set.
+    auto const env = loadFromSources({}, "", {{"NMOS_HOST_ADDRESS", "10.1.2.3"}, {"SRTGW_CHANNELS_JSON", channels.substr(channels.find('['))}});
+    CHECK(env.config.channels[0].srt.overhead == 25);
+    auto broken = json::parse(R"({"channels":[1,{"srt":3,"backup":4},{"srt":{"overhead":25}}]})", nullptr);
+    CHECK(moveOldOverhead(broken) == "?");
+}
+
 TEST_CASE("the rate of an egress")
 {
     auto channel = channelFromJson(R"({"id":"out","direction":"egress","egress":{"bitrate":10000000,"audio_preset":"stereo"}})", nullptr);

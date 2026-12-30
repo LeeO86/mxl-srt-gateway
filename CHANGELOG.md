@@ -4,8 +4,10 @@
 
 ### Changes to know before the update
 
-- **The retransmissions of an egress are limited**: at most `overhead` % of the stream's rate, 50 % for a new channel. Before, `overhead` had no effect and there was no limit, so a link that was too small got the stream many times over. Measured with a stream of 17 Mbit/s on a link for 6: 59 Mbit/s before and 27 now at 120 ms latency, 322 before and 45 now at 1000 ms.
-  - **Existing channels keep the value in the configuration file. That is 25 unless it was changed, because older versions saved the old default.** Up to 10 % loss this makes no difference. **With 20 % loss and more, the picture can be worse than before: set `overhead` to 50** (channel, SRT, Packets), up to 100.
+- **The retransmissions of an egress are limited**: at most `overhead` % of the stream's rate, 50 % by default. Before, `overhead` had no effect and there was no limit, so a link that was too small got the stream many times over. Measured with a stream of 17 Mbit/s on a link for 6: 59 Mbit/s before and 27 now at 120 ms latency, 322 before and 45 now at 1000 ms.
+  - **An `overhead` of 25 in an existing configuration file becomes 50, once.** 25 was the old default, saved in every channel and without effect; with it the picture would be worse than before from about 20 % loss. Other values stay and now count. The log names the channels (`overhead_moved`). The same happens in an import of an older export.
+  - The file and the export now have `"file_version": 2`. With it nothing is moved, so a 25 that you set later stays. If you write the file yourself and want 25, add this line. A file that cannot be written is moved in memory at every start. Channels in `SRTGW_CHANNELS_JSON` are not touched. 1.7.0 can still read the file.
+  - For a link that loses 30 %, set 100 (channel, SRT, Packets).
   - `max_bandwidth` works as before and is then the only limit. It limits stream and retransmissions together.
   - How to see that the limit is reached: `mxl_srt_gateway_srt_buffer_ms` of the egress goes up to the channel's latency, with a long latency `srt_pkt_drop_total` goes up too, and the far end drops packets.
 - **Loss, drop and buffer of an egress are now the sender's.** `srt_pkt_loss_total`, `srt_pkt_drop_total` and `srt_buffer_ms`, the status and the UI always showed 0 for an egress. An alert on these metrics can now fire for an egress too.
@@ -27,7 +29,7 @@
 - libsrt in the image is built with `ENABLE_MAXREXMITBW`; its version is the same.
 - Tests `settings.sh` and `srt_limits.sh` in `tests/integration/`.
 
-Thanks to Yannis Güdel, whose work pointed out the missing retransmission limit and the egress counters that stayed 0.
+Some of these points were found while reading a public fork of this project.
 
 ## 1.7.0 (2026-12-29)
 

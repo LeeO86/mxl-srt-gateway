@@ -63,15 +63,20 @@ int main()
         std::map<std::string, std::string> fileValues;
         std::string channelsJson;
         std::string configPath;
+        std::string moved;
         if (env.count("SRTGW_CONFIG_FILE") != 0)
         {
             configPath = env.at("SRTGW_CONFIG_FILE");
-            readConfigFile(configPath, &fileValues, &channelsJson);
+            moved = readConfigFile(configPath, &fileValues, &channelsJson);
         }
         auto loaded = loadFromSources(fileValues, channelsJson, env);
         loaded.config.configFile = configPath;
         log::setLevel(loaded.config.logLevel);
         log::info("starting", {{"version", kVersion}, {"mxl", kMxlRef}, {"web_port", std::to_string(loaded.config.webPort)}});
+        if (env.count("SRTGW_CHANNELS_JSON") == 0) // else the channels of the file are not used
+        {
+            logMovedOverhead(moved);
+        }
         if (!taiOffsetValid())
         {
             log::error("tai_offset_wrong", {{"detail", "CLOCK_TAI is not 37 s ahead of UTC on this host; the timing does not match other hosts"}});

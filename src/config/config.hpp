@@ -3,6 +3,7 @@
 #include "media/format.hpp"
 #include "media/matrix.hpp"
 #include "srt/access.hpp"
+#include "util/jsonutil.hpp"
 
 #include <map>
 #include <set>
@@ -170,7 +171,14 @@ ChannelConfig defaultEgress(std::string const& id);
 LoadedConfig loadFromSources(std::map<std::string, std::string> const& fileValues, std::string const& channelsJsonFromFile,
     std::map<std::string, std::string> const& envValues);
 std::map<std::string, std::string> environmentValues();
-void readConfigFile(std::string const& path, std::map<std::string, std::string>* globals, std::string* channelsJson);
+// The version of the saved file and the export (`file_version`); 1.7.0 and older wrote none.
+inline constexpr int kFileVersion = 2;
+// Until 1.7.0 `overhead` had no effect, and the default of then, 25, was saved in every channel. In a
+// document without `file_version` a 25 becomes the default of now. Returns the channels, "a, b".
+std::string moveOldOverhead(picojson::value& document);
+// Returns what moveOldOverhead changed.
+std::string readConfigFile(std::string const& path, std::map<std::string, std::string>* globals, std::string* channelsJson);
+void logMovedOverhead(std::string const& channels);
 
 std::string channelToJson(ChannelConfig const& channel, bool includeSecrets);
 ChannelConfig channelFromJson(std::string const& json, ChannelConfig const* previous);

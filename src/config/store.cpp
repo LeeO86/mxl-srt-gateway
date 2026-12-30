@@ -217,11 +217,12 @@ std::vector<std::string> ConfigStore::importJson(std::string const& text)
     std::map<std::string, std::string> globals;
     std::string channels;
     std::string error;
-    auto const root = json::parse(text, &error);
+    auto root = json::parse(text, &error);
     if (!error.empty() || !root.is<picojson::object>())
     {
         throw ConfigError("import is not a JSON object");
     }
+    auto const moved = moveOldOverhead(root);
     for (auto const& key : globalKeys())
     {
         if (!json::has(root, key))
@@ -288,6 +289,7 @@ std::vector<std::string> ConfigStore::importJson(std::string const& text)
     reloaded.config.configFile = now.config.configFile;
     reloaded.restartRequired = now.restartRequired || needsRestart(now.config, reloaded.config);
     commit(std::move(reloaded));
+    logMovedOverhead(moved);
     return warnings;
 }
 

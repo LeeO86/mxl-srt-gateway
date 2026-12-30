@@ -467,9 +467,9 @@ std::vector<std::string> unknownConfigKeys(std::string const& text)
     auto const keys = globalKeys();
     for (auto const& item : document.get<picojson::object>())
     {
-        // The last four are in the answers and the export.
+        // The others are in the answers and the export.
         if (std::find(keys.begin(), keys.end(), item.first) == keys.end() &&
-            !oneOf(item.first, {"channels", "origin", "restart_required", "connections", "warnings"}))
+            !oneOf(item.first, {"channels", "file_version", "origin", "restart_required", "connections", "warnings"}))
         {
             unknown.push_back(item.first);
         }
@@ -1029,7 +1029,46 @@ std::map<std::string, std::string> environmentValues()
     return values;
 }
 
-void readConfigFile(std::string const& path, std::map<std::string, std::string>* globals, std::string* channelsJson)
+std::string moveOldOverhead(picojson::value& document)
+{
+    std::string moved;
+    auto const channels = json::field(document, "channels");
+    if (json::fieldInt(document, "file_version", 0) >= kFileVersion || !channels || !channels->is<picojson::array>())
+    {
+        return moved;
+    }
+    auto const move = [](picojson::value& parent, std::string const& key) {
+        if (!parent.is<picojson::object>() || json::fieldInt(json::field(parent, key).value_or(picojson::value()), "overhead", 0) != 25)
+        {
+            return false;
+        }
+        parent.get<picojson::object>()[key].get<picojson::object>()["overhead"] = picojson::value(static_cast<double>(SrtEndpointConfig{}.overhead));
+        return true;
+    };
+    for (auto& channel : document.get<picojson::object>()["channels"].get<picojson::array>())
+    {
+        bool changed = move(channel, "srt");
+        if (json::has(channel, "backup"))
+        {
+            changed = move(channel.get<picojson::object>()["backup"], "endpoint") || changed;
+        }
+        if (changed)
+        {
+            moved += (moved.empty() ? "" : ", ") + json::fieldString(channel, "id", "?");
+        }
+    }
+    return moved;
+}
+
+void logMovedOverhead(std::string const& channels)
+{
+    if (!channels.empty())
+    {
+        log::info("overhead_moved", {{"channels", channels}, {"detail", "the old default 25 is now " + std::to_string(SrtEndpointConfig{}.overhead)}});
+    }
+}
+
+std::string readConfigFile(std::string const& path, std::map<std::string, std::string>* globals, std::string* channelsJson)
 {
     std::ifstream in(path);
     if (!in)
@@ -1041,18 +1080,19 @@ void readConfigFile(std::string const& path, std::map<std::string, std::string>*
         if (!ec && !std::filesystem::exists(path, ec) && !ec && std::filesystem::is_directory(dir, ec))
         {
             log::error("config_file_missing", {{"path", path}, {"detail", "starting without channels, with the environment and the defaults"}});
-            return;
+            return "";
         }
         throw ConfigError("cannot read config file " + path);
     }
     std::stringstream buffer;
     buffer << in.rdbuf();
     std::string error;
-    auto const root = json::parse(buffer.str(), &error);
+    auto root = json::parse(buffer.str(), &error);
     if (!error.empty() || !root.is<picojson::object>())
     {
         throw ConfigError("config file is not a JSON object: " + error);
     }
+    auto moved = moveOldOverhead(root);
     for (auto const& key : globalKeys())
     {
         if (!json::has(root, key))
@@ -1078,6 +1118,7 @@ void readConfigFile(std::string const& path, std::map<std::string, std::string>*
         }
         *channelsJson = channels->serialize();
     }
+    return moved;
 }
 
 std::string channelToJson(ChannelConfig const& channel, bool includeSecrets)
@@ -1342,6 +1383,7 @@ std::string configToJson(LoadedConfig const& loaded, bool includeSecrets)
         origin[item.first] = picojson::value(std::string(name));
     }
     obj["origin"] = picojson::value(origin);
+    obj["file_version"] = picojson::value(static_cast<double>(kFileVersion));
     obj["restart_required"] = picojson::value(loaded.restartRequired);
     picojson::array channels;
     for (auto const& channel : cfg.channels)

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The settings API: an import applies LOG_LEVEL at once, a change that cannot be saved does not
 # apply, values of the environment stay out of the file, null resets a setting, settings that follow
-# another one follow it, restart_required only for what needs it, and unknown keys are named.
+# another one follow it, restart_required only for what needs it, unknown keys are named, and
+# the old default of `overhead` in a file of 1.7.0 is moved.
 # Usage: tests/integration/settings.sh [gateway]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -111,6 +112,20 @@ try:
     stop()
     config = start()
     check("without the variable the label is empty again", config["NMOS_LABEL"] == "", config["NMOS_LABEL"])
+    stop()
+    # A file of 1.7.0, with the old default for `overhead`, that cannot be written
+    old = json.load(open(path))
+    del old["file_version"]
+    out = lambda name, port, overhead: {"id": name, "direction": "egress", "srt": {"mode": "listener", "local_port": port, "overhead": overhead}}
+    old["channels"] = [out("x", 19321, 25), out("y", 19322, 40)]
+    json.dump(old, open(path, "w"))
+    os.symlink("/dev/full", path + ".tmp")
+    text = open(path).read()
+    size = len(log())
+    values = [c["srt"]["overhead"] for c in start()["channels"]]
+    check("an old overhead of 25 is 50 now, another one stays", values == [50, 40], values)
+    check("with one line in the log", log()[size:].count('"event":"overhead_moved","channels":"x"') == 1)
+    check("and the file is as it was", open(path).read() == text)
 finally:
     stop()
 sys.exit(1 if failed else 0)

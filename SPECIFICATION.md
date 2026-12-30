@@ -519,7 +519,8 @@ configuration exits 78, also a yes/no value that is neither (`true`/`false`, `1`
 `yes`/`no`, `on`/`off`); global changes that need a restart flagged `restart_required`.
 A change is saved first and applied then. The file has no values of the environment and
 none that follow another setting; `null` in `PUT /config` resets one. Unknown keys are
-accepted and named in `warnings`.
+accepted and named in `warnings`. The file and the export have `file_version` (2); in one
+without it an `overhead` of 25, the old default, becomes 50.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
