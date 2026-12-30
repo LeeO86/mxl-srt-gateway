@@ -147,6 +147,9 @@ jobs:
       - name: SRT passphrases of a wrong length
         run: tests/integration/passphrase.sh ./build/mxl-srt-gateway
 
+      - name: An egress on a link that is too small
+        run: tests/integration/srt_limits.sh ./build/mxl-srt-gateway
+
       - name: Liveness and a stalled media thread
         run: tests/integration/liveness.sh ./build/mxl-srt-gateway
 

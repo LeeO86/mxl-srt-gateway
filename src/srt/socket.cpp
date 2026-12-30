@@ -679,12 +679,14 @@ SrtStats SrtLink::stats() const
         if (srt_bstats(dataFd_, &perf, 0) != SRT_ERROR)
         {
             copy.rttMs = perf.msRTT;
-            copy.pktLoss = static_cast<std::uint64_t>(std::max(0, perf.pktRcvLossTotal));
+            // SRT counts the two directions apart; the receiver's counters stay 0 on a link that sends.
+            bool const sends = sendBps_ > 0;
+            copy.pktLoss = static_cast<std::uint64_t>(std::max(0, sends ? perf.pktSndLossTotal : perf.pktRcvLossTotal));
             copy.pktRetrans = static_cast<std::uint64_t>(std::max(0, perf.pktRetransTotal));
-            copy.pktDrop = static_cast<std::uint64_t>(std::max(0, perf.pktRcvDropTotal));
+            copy.pktDrop = static_cast<std::uint64_t>(std::max(0, sends ? perf.pktSndDropTotal : perf.pktRcvDropTotal));
             double const mbps = perf.mbpsRecvRate > 0 ? perf.mbpsRecvRate : perf.mbpsSendRate;
             copy.bitrateBps = mbps * 1000000.0;
-            copy.bufferMs = perf.msRcvBuf;
+            copy.bufferMs = sends ? perf.msSndBuf : perf.msRcvBuf;
             copy.connected = true;
         }
     }
