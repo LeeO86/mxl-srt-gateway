@@ -451,6 +451,18 @@ TEST_CASE("the rate of an egress")
     channel.egress.audioTracks[0].codec = "s302m";
     channel.egress.audioTracks[0].channels = {0, 1};
     CHECK(egressRate(channel.egress) == static_cast<std::int64_t>((10000000 + 2688000) * 1.08));
+    for (int const none : {0, -5})
+    {
+        channel.egress.bitrate = none;
+        CHECK(egressRate(channel.egress) == static_cast<std::int64_t>((15000000 + 2688000) * 1.08));
+    }
+
+    // 0 and less are the default, anything else counts as it is.
+    CHECK(resendLimit(8000000, 50) == 500000);
+    CHECK(resendLimit(8000000, 0) == 500000);
+    CHECK(resendLimit(8000000, -5) == 500000);
+    CHECK(resendLimit(8000000, 1) == 10000);
+    CHECK(resendLimit(8000000, 500) == 5000000);
 }
 
 TEST_CASE("a file is replaced as a whole or not at all")

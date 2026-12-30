@@ -743,7 +743,8 @@ void refuseNewBadPassphrases(Config const& next, Config const& current)
 
 std::int64_t egressRate(EgressSettings const& egress)
 {
-    std::int64_t bits = egress.bitrate;
+    // Without a bit rate the encoder has no limit and the rate is not known: as with the default one.
+    std::int64_t bits = egress.bitrate > 0 ? egress.bitrate : EgressSettings{}.bitrate;
     for (auto const& track : egress.audioTracks)
     {
         // SMPTE 302M has a fixed rate: 48000 x channels x 28 bit/s.
@@ -752,6 +753,11 @@ std::int64_t egressRate(EgressSettings const& egress)
                                                                 : defaultAudioBitrate(track.codec, track.layout);
     }
     return static_cast<std::int64_t>(static_cast<double>(bits) * 1.08);
+}
+
+std::int64_t resendLimit(std::int64_t sendBps, int overhead)
+{
+    return sendBps / 8 * (overhead > 0 ? overhead : SrtEndpointConfig{}.overhead) / 100;
 }
 
 std::string assignListenerPort(Config const& config, ChannelConfig const& channel)

@@ -181,7 +181,7 @@ void SrtLink::applyOptions(int fd, bool caller) const
         // link that cannot take the stream gets it many times over. Not SRTO_OHEADBW: that holds back the
         // stream itself too, and big pictures arrive too late. SRT averages over a second, so a short
         // burst can be above this.
-        std::int64_t const resend = std::max<std::int64_t>(1, sendBps_ / 8 * config_.overhead / 100);
+        std::int64_t const resend = resendLimit(sendBps_, config_.overhead);
         setOpt(fd, SRTO_MAXREXMITBW, &resend, sizeof(resend));
     }
     int const timeout = config_.connectTimeoutMs > 0 ? config_.connectTimeoutMs : 3000;

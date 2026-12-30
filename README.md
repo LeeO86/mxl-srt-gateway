@@ -138,13 +138,14 @@ at once; a change of another setting needs a restart (`restart_required` in
 `GET /config`). The environment beats the file, also when it uses the older name of a
 setting, and its values are not written into the file.
 
-`PUT /api/v1/config` changes the settings it is given; `null` puts one back to its
-default. `NMOS_QUERY_ADDRESS`, `NMOS_QUERY_PORT` and `MXL_OUTPUT_DOMAIN_DIR` follow the
-registry and the scan path unless they are set to something else. `HOST_ID`, `NMOS_SEED`
-and `MXL_OUTPUT_DOMAIN_ID` are fixed in the file with the first save, so that the NMOS ids
-and the domain id do not change by themselves. A change that cannot be saved gets 400 and
-does not apply. What is ignored, an unknown key or a setting that the environment has, is
-in `warnings` in the answer (settings, import and channels) and in the log
+`PUT /api/v1/config` changes the settings it is given; `null` puts one back to its default.
+`NMOS_QUERY_ADDRESS`, `NMOS_QUERY_PORT` and `MXL_OUTPUT_DOMAIN_DIR` follow the registry and
+the scan path unless they are set to something else, and an `NMOS_HOST_ADDRESS` that nobody
+set is looked up at every start. All other settings are written into the file with the first
+save, also those that still have their default, and stay as they are then (origin FILE); so
+no NMOS id and no domain id changes by itself. A change that cannot be saved gets 400 and
+does not apply. What is ignored, an unknown key or a setting that the environment has, is in
+`warnings` in the answer (settings, import and channels) and in the log
 (`config_not_applied`).
 
 `/readyz` is 200 once the output flows of the ingest channels exist and, if
@@ -325,21 +326,24 @@ lab host those 8 encoders take about 0.9 of a core in the egress loop. Set
 
 ### Loss on an egress link
 
-A lost packet is sent again. `overhead` in a channel's `srt` (5 to 100, default 50) is the
-most that an egress may use for that, in % of its stream's rate (video and audio bit rate and
-8 % for the muxer). The stream itself is never held back. Without a limit, a link that is too
-small for the stream gets it many times over, and everything else on that link suffers too.
-SRT averages over a second, so a short burst can be above the limit. With 50 % the picture is
-as good as without a limit up to 20 % loss; set 100 for a link that loses 30 %.
+A lost packet is sent again. `overhead` in a channel's `srt` (default 50) is the most that
+an egress may use for that, in % of its stream's rate (video and audio bit rate and 8 % for
+the muxer; a video `bitrate` of 0 or less counts as 15 Mbit/s). The UI takes 5 to 100. The
+API and the file also take other values: 0 or less means the default, the others count as
+they are. The stream itself is never held back. Without a limit, a link that is too small
+for the stream gets it many times over, and everything else on that link suffers too. SRT
+averages over a second, so a short burst can be above the limit. With 50 % the picture is as
+good as without a limit up to 20 % loss; set 100 for a link that loses 30 %.
 
 `max_bandwidth` (bytes/s, 0: none) limits the stream and the retransmissions together and
 replaces `overhead`. It must be well above the stream's rate, because it delays big pictures.
 
-`srt_pkt_loss_total`, `srt_pkt_retrans_total`, `srt_pkt_drop_total` and `srt_buffer_ms` of an
-egress are the sender's: packets the far end reported as lost (each report counts, so about
-twice the retransmissions), packets sent again, packets given up because they were too late,
-and what waits to be confirmed. When the buffer goes up to the channel's latency, the limit is
-reached and the far end loses packets: the link is too small, or `overhead` is.
+`srt_pkt_loss_total`, `srt_pkt_retrans_total`, `srt_pkt_drop_total` and `srt_buffer_ms` of
+an egress are the sender's: packets the far end reported as lost (each report counts, so
+with a long round trip more than the retransmissions), packets sent again, packets given up
+because they were too late, and what waits to be confirmed. When the buffer goes up to the
+channel's latency, the limit is reached and the far end loses packets: the link is too
+small, or `overhead` is.
 
 ## Flows and labels
 

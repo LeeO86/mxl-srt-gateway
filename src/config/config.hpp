@@ -207,6 +207,8 @@ void refuseNewBadPassphrases(Config const& next, Config const& current);
 // An egress's transport stream in bit/s: the encoders' rates and 8 % for the muxer. With mux cbr the
 // stream has about this rate, with vbr at most.
 std::int64_t egressRate(EgressSettings const& egress);
+// What an egress of that rate may send again, in bytes/s. An `overhead` of 0 or less is the default.
+std::int64_t resendLimit(std::int64_t sendBps, int overhead);
 std::string assignListenerPort(Config const& config, ChannelConfig const& channel);
 
 AccessPolicy policyFor(SrtEndpointConfig const& endpoint);
